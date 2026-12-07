@@ -13,7 +13,45 @@ void main() {
 // DATA MODELS
 // ==========================================
 
-class MotorModel {
+class NamedConstant {
+  NamedConstant({
+    required this.name,
+    required this.expression,
+    this.motor,
+  });
+
+  String name;
+  String expression;
+  MotorModel? motor;
+
+  String javaName(MechanismModel mechanism) {
+    final owner = motor?.name ?? mechanism.name;
+    return '${JavaCodeGenerator.constantize(owner)}_'
+        '${JavaCodeGenerator.constantize(name)}';
+  }
+
+  String javaReference(MechanismModel mechanism) {
+    final ownerClass = motor == null
+        ? '${JavaCodeGenerator.capitalize(mechanism.name)}Constants'
+        : '${JavaCodeGenerator.capitalize(motor!.name)}Constants';
+
+    return '$ownerClass.${javaName(mechanism)}';
+  }
+}
+
+mixin ConstantBindings {
+  final Map<String, NamedConstant> constantRefs = {};
+
+  String numericCode(
+    MechanismModel mechanism,
+    String field,
+    String expression,
+  ) {
+    return constantRefs[field]?.javaReference(mechanism) ?? expression;
+  }
+}
+
+class MotorModel with ConstantBindings {
   String name = '';
   
   String id = '';
@@ -78,7 +116,7 @@ class MotorModel {
   bool todoMotionMagic = false;
 }
 
-class SensorModel {
+class SensorModel with ConstantBindings {
   String name = '';
   
   String sensorType = 'Cancoder'; 
@@ -120,12 +158,12 @@ class SensorModel {
   String pingChannel = ''; bool todoPingChannel = false;
 }
 
-class PowerCommandConfig {
+class PowerCommandConfig with ConstantBindings {
   String motorName = '';
   String supplier = 'Controller rightX';
 }
 
-class LimitConfig {
+class LimitConfig with ConstantBindings {
   String motorName = '';
   String minLimit = 'Math.toRadians(0)';
   bool todoMinLimit = false;
@@ -133,13 +171,13 @@ class LimitConfig {
   bool todoMaxLimit = false;
 }
 
-class IsReadyConfig {
+class IsReadyConfig with ConstantBindings {
   String motorName = '';
   String allowedError = 'Math.toRadians(0)';
   bool todoAllowedError = false;
 }
 
-class AutoCalibrationConfig {
+class AutoCalibrationConfig with ConstantBindings {
   String motorName = '';
   String atResetPosMethod = 'other';
   String sensorName = '';
@@ -147,7 +185,7 @@ class AutoCalibrationConfig {
   bool todoResetPos = false;
 }
 
-class CalibrationCmdConfig {
+class CalibrationCmdConfig with ConstantBindings {
   String motorName = '';
   String atResetPosMethod = 'other';
   String sensorName = '';
@@ -162,14 +200,14 @@ class CalibrationCmdConfig {
   bool todoStartDelay = false;
 }
 
-class StateConfig {
+class StateConfig with ConstantBindings {
   String name = '';
   
   Map<String, String> motorValues = {};
   bool todoMotorValues = false;
 }
 
-class MechanismModel {
+class MechanismModel extends ChangeNotifier {
   String name = '';
   List<MotorModel> motors = [];
   List<SensorModel> sensors = [];
@@ -187,6 +225,235 @@ class MechanismModel {
 
   Map<String, String> defaultControlModes = {};
   Map<String, List<String>> settersControlModes = {};
+  
+  final List<NamedConstant> namedConstants = [];
+
+  Iterable<ConstantBindings> get _numericModels sync* {
+    yield* motors;
+    yield* states;
+    yield* limits;
+    yield* isReadies;
+    yield* autoCalibrations;
+    yield* calibrationCommands;
+  }
+
+  void constantsChanged() => notifyListeners();
+
+  MotorModel? motorForName(String name) {
+    for (int i = 0; i < motors.length; i++) {
+      final motor = motors[i];
+      final displayName = motor.name.trim().isEmpty
+          ? 'Unnamed Motor ${i + 1}'
+          : motor.name.trim();
+
+      if (motor.name == name || displayName == name) return motor;
+    }
+    return null;
+  }
+
+  bool constantInUse(NamedConstant constant) {
+    return _numericModels.any(
+      (model) => model.constantRefs.values.any(
+        (selected) => identical(selected, constant),
+      ),
+    );
+  }
+
+  String? validateConstant(
+    NamedConstant candidate, {
+    NamedConstant? excluding,
+  }) {
+    final suffix = JavaCodeGenerator.constantize(candidate.name.trim());
+
+    if (!RegExp(r'^[A-Z_][A-Z0-9_]*$').hasMatch(suffix)) {
+      return 'Use a name such as MIDDLE or HOLD_POWER.';
+    }
+    if (candidate.expression.trim().isEmpty) {
+      return 'Enter a value or a Math expression.';
+    }
+    if (candidate.motor != null && !motors.contains(candidate.motor)) {
+      return 'Choose an existing motor or the mechanism.';
+    }
+
+    const motorReserved = {
+      'NAME', 'ID', 'CANBUS', 'BRAKE', 'INVERT', 'CONFIG',
+      'MAX_CURRENT', 'MAX_VOLTAGE', 'RAMP_UP_TIME', 'GEAR_RATIO',
+      'DIAMETER', 'KP', 'KI', 'KD', 'KS', 'KV', 'KA', 'KG', 'KV2',
+      'KCOS', 'MAX_VELOCITY', 'MAX_ACCELERATION', 'MAX_JERK',
+      'HIGH_CURRENT_THRESHOLD', 'LOW_VELOCITY_THRESHOLD',
+      'STALL_CONFIRM_SECONDS', 'STUCK_DURATION_SECONDS',
+      'MIN_LIMIT', 'MAX_LIMIT', 'ALLOWED_ERROR', 'CALIBRATION_POWER',
+      'CMD_CALIBRATION_RESET_POS', 'START_POWER', 'START_DELAY_SEC',
+      'AUTO_CALIBRATION_RESET_POS',
+    };
+
+    const sensorReserved = {
+      'NAME', 'ID', 'CONFIG', 'CANBUS', 'INVERT', 'OFFSET', 'FULL_RANGE',
+      'MIN_RANGE', 'MAX_RANGE', 'FREQUENCY', 'PITCH_OFFSET', 'ROLL_OFFSET',
+      'YAW_OFFSET', 'X_SCALAR', 'Y_SCALAR', 'Z_SCALAR', 'COMPASS',
+      'TEMP_COMP', 'NO_MOTION_CALIBRATION', 'PING_CHANNEL',
+    };
+
+    final generatedNames = <String>{
+      '${JavaCodeGenerator.constantize(name)}_NAME',
+      for (final motor in motors)
+        for (final reserved in motorReserved)
+          '${JavaCodeGenerator.constantize(motor.name)}_$reserved',
+      for (final sensor in sensors)
+        for (final reserved in sensorReserved)
+          '${JavaCodeGenerator.constantize('${sensor.name} ${sensor.sensorType}')}_$reserved',
+    };
+
+    final fullName = candidate.javaName(this);
+
+    if (generatedNames.contains(fullName)) {
+      return 'This name is already reserved by the generated code.';
+    }
+
+    for (final existing in namedConstants) {
+      if (identical(existing, excluding)) continue;
+      if (existing.javaName(this) == fullName) {
+        return 'A constant with this generated name already exists.';
+      }
+    }
+
+    return null;
+  }
+
+  Set<String> _motorNameAliases(MotorModel motor, String oldName) {
+    final index = motors.indexOf(motor);
+    return {
+      oldName,
+      oldName.trim(),
+      if (oldName.trim().isEmpty && index >= 0)
+        'Unnamed Motor ${index + 1}',
+    };
+  }
+
+  void _moveKeys<T>(
+    Map<String, T> values,
+    Set<String> oldNames,
+    String newName,
+  ) {
+    for (final oldName in oldNames) {
+      if (oldName != newName && values.containsKey(oldName)) {
+        values[newName] = values.remove(oldName)!;
+      }
+    }
+  }
+
+  void renameMotor(MotorModel motor, String oldName, String newName) {
+    final aliases = _motorNameAliases(motor, oldName);
+
+    newName = newName.trim();
+    if (newName.isEmpty) {
+      newName = 'Unnamed Motor ${motors.indexOf(motor) + 1}';
+    }
+
+    motor.name = newName;
+
+    _moveKeys(defaultControlModes, aliases, newName);
+    _moveKeys(settersControlModes, aliases, newName);
+
+    for (final state in states) {
+      _moveKeys(state.motorValues, aliases, newName);
+      _moveKeys(state.constantRefs, aliases, newName);
+    }
+
+    for (final config in limits) {
+      if (aliases.contains(config.motorName)) config.motorName = newName;
+    }
+    for (final config in isReadies) {
+      if (aliases.contains(config.motorName)) config.motorName = newName;
+    }
+    for (final config in powerCommands) {
+      if (aliases.contains(config.motorName)) config.motorName = newName;
+    }
+    for (final config in calibrationCommands) {
+      if (aliases.contains(config.motorName)) config.motorName = newName;
+    }
+    for (final config in autoCalibrations) {
+      if (aliases.contains(config.motorName)) config.motorName = newName;
+    }
+
+    constantsChanged();
+  }
+
+  String? motorRemovalError(MotorModel motor) {
+    final aliases = _motorNameAliases(motor, motor.name);
+
+    bool usesOwnedConstant(
+      ConstantBindings model, {
+      Set<String>? omitFields,
+    }) {
+      return model.constantRefs.entries.any(
+        (entry) =>
+            !(omitFields?.contains(entry.key) ?? false) &&
+            identical(entry.value.motor, motor),
+      );
+    }
+
+    final remainingModels = <ConstantBindings>[
+      ...motors.where((other) => !identical(other, motor)),
+      ...limits.where((config) => !aliases.contains(config.motorName)),
+      ...isReadies.where((config) => !aliases.contains(config.motorName)),
+      ...autoCalibrations.where(
+        (config) => !aliases.contains(config.motorName),
+      ),
+      ...calibrationCommands.where(
+        (config) => !aliases.contains(config.motorName),
+      ),
+    ];
+
+    final inUse =
+        remainingModels.any((model) => usesOwnedConstant(model)) ||
+        states.any(
+          (state) => usesOwnedConstant(state, omitFields: aliases),
+        );
+
+    if (inUse) {
+      return 'A constant owned by this motor is used elsewhere. '
+          'Move that constant to the mechanism, or replace its uses first.';
+    }
+
+    return null;
+  }
+
+  void removeMotor(MotorModel motor) {
+    final error = motorRemovalError(motor);
+    if (error != null) throw StateError(error);
+
+    final aliases = _motorNameAliases(motor, motor.name);
+
+    for (final name in aliases) {
+      defaultControlModes.remove(name);
+      settersControlModes.remove(name);
+
+      for (final state in states) {
+        state.motorValues.remove(name);
+        state.constantRefs.remove(name);
+      }
+    }
+
+    limits.removeWhere((config) => aliases.contains(config.motorName));
+    isReadies.removeWhere((config) => aliases.contains(config.motorName));
+    powerCommands.removeWhere(
+      (config) => aliases.contains(config.motorName),
+    );
+    calibrationCommands.removeWhere(
+      (config) => aliases.contains(config.motorName),
+    );
+    autoCalibrations.removeWhere(
+      (config) => aliases.contains(config.motorName),
+    );
+
+    namedConstants.removeWhere(
+      (constant) => identical(constant.motor, motor),
+    );
+    motors.remove(motor);
+
+    constantsChanged();
+  }
 
   List<String> getMotorNames() {
     List<String> names = [];
@@ -929,13 +1196,372 @@ class PresetNumberField extends StatelessWidget {
             decoration: const InputDecoration(labelText: 'Number', border: OutlineInputBorder()),
             keyboardType: TextInputType.number,
             onChanged: (value) {
-              if (value.isNotEmpty) onChanged(value, null);
+              onChanged(value, null);
             },
           ),
         ],
       ],
     );
   }
+}
+
+String _constantOwnerLabel(MechanismModel mechanism, MotorModel? motor) {
+  if (motor == null) return mechanism.name;
+  return motor.name.trim().isEmpty
+      ? 'Unnamed Motor ${mechanism.motors.indexOf(motor) + 1}'
+      : motor.name;
+}
+
+class NamedConstantField extends StatefulWidget {
+  const NamedConstantField({
+    super.key,
+    required this.mechanism,
+    required this.bindings,
+    required this.fieldName,
+    required this.value,
+    required this.label,
+    required this.onChanged,
+    this.defaultMotor,
+    this.onConstantSelected,
+  });
+
+  final MechanismModel mechanism;
+  final ConstantBindings bindings;
+  final String fieldName, value, label;
+  final ValueChanged<String> onChanged;
+  final MotorModel? defaultMotor;
+  final VoidCallback? onConstantSelected;
+
+  @override
+  State<NamedConstantField> createState() => _NamedConstantFieldState();
+}
+
+class _NamedConstantFieldState extends State<NamedConstantField> {
+  late String _manualValue;
+
+  @override
+  void initState() {
+    super.initState();
+    _manualValue = widget.value;
+  }
+
+  @override
+  void didUpdateWidget(covariant NamedConstantField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.value != widget.value) {
+      _manualValue = widget.value;
+    }
+  }
+
+  void _select(NamedConstant constant) {
+    widget.bindings.constantRefs[widget.fieldName] = constant;
+    _manualValue = constant.expression;
+    widget.onChanged(_manualValue);
+    widget.onConstantSelected?.call();
+    widget.mechanism.constantsChanged();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final mechanism = widget.mechanism;
+
+    return AnimatedBuilder(
+      animation: mechanism,
+      builder: (context, _) {
+        final selected = widget.bindings.constantRefs[widget.fieldName];
+
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: PresetNumberField(
+                label: widget.label,
+                presets: mechanism.namedConstants.map((constant) {
+                  return ConstantPreset(
+                    label:
+                        '${_constantOwnerLabel(mechanism, constant.motor)} / ${constant.name}',
+                    value: constant.expression,
+                    javaCode: constant.javaReference(mechanism),
+                  );
+                }).toList(),
+                number: selected?.expression ?? _manualValue,
+                constant: selected?.javaReference(mechanism),
+                onChanged: (number, reference) {
+                  if (reference != null) {
+                    _select(
+                      mechanism.namedConstants.firstWhere(
+                        (constant) =>
+                            constant.javaReference(mechanism) == reference,
+                      ),
+                    );
+                    return;
+                  }
+
+                  widget.bindings.constantRefs.remove(widget.fieldName);
+                  _manualValue = number;
+                  widget.onChanged(number);
+                  mechanism.constantsChanged();
+                },
+              ),
+            ),
+            IconButton(
+              tooltip: 'Create a constant from this value',
+              icon: const Icon(Icons.add_circle_outline),
+              onPressed: () async {
+                final created = await _editNamedConstant(
+                  context,
+                  mechanism,
+                  defaultMotor: widget.defaultMotor,
+                  initialExpression: selected?.expression ?? _manualValue,
+                );
+
+                if (!mounted || created == null) return;
+                _select(created);
+              },
+            ),
+            if (selected != null)
+              IconButton(
+                tooltip: 'Edit ${selected.name}',
+                icon: const Icon(Icons.edit_outlined),
+                onPressed: () async {
+                  await _editNamedConstant(
+                    context,
+                    mechanism,
+                    existing: selected,
+                  );
+                },
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+Future<NamedConstant?> _editNamedConstant(
+  BuildContext context,
+  MechanismModel mechanism, {
+  NamedConstant? existing,
+  MotorModel? defaultMotor,
+  String initialExpression = '0.0',
+}) async {
+  final draft = NamedConstant(
+    name: existing?.name ?? '',
+    expression: existing?.expression ??
+        (initialExpression.trim().isEmpty ? '0.0' : initialExpression),
+    motor: existing == null ? defaultMotor : existing.motor,
+  );
+
+  String? error;
+
+  final saved = await showDialog<bool>(
+    context: context,
+    builder: (dialogContext) => StatefulBuilder(
+      builder: (dialogContext, refresh) => AlertDialog(
+        title: Text(existing == null ? 'Create constant' : 'Edit constant'),
+        content: SizedBox(
+          width: 500,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                DropdownButtonFormField<MotorModel?>(
+                  value: draft.motor,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Define in'),
+                  hint: Text('${mechanism.name} constants'),
+                  items: [
+                    DropdownMenuItem<MotorModel?>(
+                      value: null,
+                      child: Text('${mechanism.name} constants'),
+                    ),
+                    for (final motor in mechanism.motors)
+                      DropdownMenuItem<MotorModel?>(
+                        value: motor,
+                        child: Text(
+                          '${_constantOwnerLabel(mechanism, motor)} constants',
+                        ),
+                      ),
+                  ],
+                  onChanged: (motor) => refresh(() {
+                    draft.motor = motor;
+                    error = null;
+                  }),
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  initialValue: draft.name,
+                  autofocus: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Name',
+                    hintText: 'MIDDLE',
+                  ),
+                  onChanged: (name) => refresh(() {
+                    draft.name = name;
+                    error = null;
+                  }),
+                ),
+                const SizedBox(height: 12),
+                DoubleTextFormField(
+                  initialValue: draft.expression,
+                  decoration: const InputDecoration(
+                    labelText: 'Value or math expression',
+                    hintText: 'Math.toRadians(100)',
+                  ),
+                  onChanged: (value) => refresh(() {
+                    draft.expression = value;
+                    error = null;
+                  }),
+                ),
+                const SizedBox(height: 12),
+                SelectableText(
+                  draft.name.trim().isEmpty
+                      ? 'Enter a name to preview the generated constant.'
+                      : draft.javaReference(mechanism),
+                ),
+                if (error != null) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    error!,
+                    style: TextStyle(
+                      color: Theme.of(dialogContext).colorScheme.error,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () {
+              draft.name = draft.name.trim();
+              draft.expression = draft.expression.trim();
+
+              final problem = mechanism.validateConstant(
+                draft,
+                excluding: existing,
+              );
+
+              if (problem != null) {
+                refresh(() => error = problem);
+                return;
+              }
+
+              Navigator.of(dialogContext).pop(true);
+            },
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  if (!context.mounted || saved != true) return null;
+
+  final result = existing ?? draft;
+
+  if (existing == null) {
+    mechanism.namedConstants.add(result);
+  } else {
+    existing.name = draft.name;
+    existing.expression = draft.expression;
+    existing.motor = draft.motor;
+  }
+
+  mechanism.constantsChanged();
+  return result;
+}
+
+Future<void> showNamedConstantsDialog(
+  BuildContext context,
+  MechanismModel mechanism, {
+  MotorModel? defaultMotor,
+}) async {
+  await showDialog<void>(
+    context: context,
+    builder: (dialogContext) => AnimatedBuilder(
+      animation: mechanism,
+      builder: (dialogContext, _) => AlertDialog(
+        title: const Text('Named constants'),
+        content: SizedBox(
+          width: 580,
+          height: 340,
+          child: mechanism.namedConstants.isEmpty
+              ? const Text(
+                  'Create a value once, then select it in the fields that use it.',
+                )
+              : ListView(
+                  children: mechanism.namedConstants.map((constant) {
+                    final used = mechanism.constantInUse(constant);
+
+                    return ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(
+                        '${_constantOwnerLabel(mechanism, constant.motor)} / ${constant.name}',
+                      ),
+                      subtitle: Text(
+                        '${constant.javaReference(mechanism)} = ${constant.expression}'
+                        '${used ? '\nIn use: replace references before deleting.' : ''}',
+                      ),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            tooltip: 'Edit constant',
+                            icon: const Icon(Icons.edit_outlined),
+                            onPressed: () async {
+                              await _editNamedConstant(
+                                dialogContext,
+                                mechanism,
+                                existing: constant,
+                              );
+                            },
+                          ),
+                          IconButton(
+                            tooltip: used
+                                ? 'Replace references before deleting'
+                                : 'Delete constant',
+                            icon: const Icon(Icons.delete_outline),
+                            onPressed: used
+                                ? null
+                                : () {
+                                    if (mechanism.constantInUse(constant)) return;
+                                    mechanism.namedConstants.remove(constant);
+                                    mechanism.constantsChanged();
+                                  },
+                          ),
+                        ],
+                      ),
+                    );
+                  }).toList(),
+                ),
+        ),
+        actions: [
+          TextButton.icon(
+            icon: const Icon(Icons.add),
+            label: const Text('Add constant'),
+            onPressed: () async {
+              await _editNamedConstant(
+                dialogContext,
+                mechanism,
+                defaultMotor: defaultMotor,
+              );
+            },
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    ),
+  );
 }
 
 // ==========================================
@@ -975,6 +1601,11 @@ class AutoCheckField extends StatefulWidget {
   final Function(bool)? onUseChanged;
   final Function(bool) onTodoChanged;
 
+  final Widget Function(
+    ValueChanged<String> onChanged,
+    VoidCallback enable,
+  )? inputBuilder;
+
   const AutoCheckField({
     Key? key,
     required this.label,
@@ -985,6 +1616,7 @@ class AutoCheckField extends StatefulWidget {
     required this.onChanged,
     this.onUseChanged,
     required this.onTodoChanged,
+    this.inputBuilder,
   }) : super(key: key);
 
   @override
@@ -1008,6 +1640,21 @@ class _AutoCheckFieldState extends State<AutoCheckField> {
   void dispose() {
     _controller.dispose();
     super.dispose();
+  }
+
+  void _enable() {
+    if (widget.initialUse != null && !isChecked) {
+      setState(() => isChecked = true);
+      widget.onUseChanged?.call(true);
+    }
+  }
+
+  void _handleValueChanged(String value) {
+    widget.onChanged(value);
+
+    if (double.tryParse(value) != double.tryParse(widget.defaultValue)) {
+      _enable();
+    }
   }
 
   @override
@@ -1038,7 +1685,7 @@ class _AutoCheckFieldState extends State<AutoCheckField> {
             padding: const EdgeInsets.only(right: 8.0),
           ),
           Expanded(
-            child: DoubleTextFormField(
+            child: widget.inputBuilder?.call(_handleValueChanged, _enable) ?? DoubleTextFormField(
               controller: _controller,
               decoration: InputDecoration(
                 labelText: widget.label,
@@ -1046,15 +1693,7 @@ class _AutoCheckFieldState extends State<AutoCheckField> {
                 isDense: true,
               ),
               keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
-              onChanged: (val) {
-                widget.onChanged(val);
-                
-                bool changedFromDefault = double.tryParse(val) != double.tryParse(widget.defaultValue);
-                if (changedFromDefault && !isChecked) {
-                  setState(() => isChecked = true);
-                  widget.onUseChanged?.call(true);
-                }
-              },
+              onChanged: _handleValueChanged,
             ),
           ),
         ],
@@ -1103,49 +1742,34 @@ class JavaCodeGenerator {
     String mechNameCap = capitalize(mech.name);
     
     for (int i = 0; i < mech.motors.length; i++) {
-      String name = mech.motors[i].name;
-      if (name.isEmpty) {
-        mech.motors[i].name = 'Unnamed Motor ${i + 1}';
-      }
-      if (name == mech.name) {
-        mech.motors[i].name += ' motor';
-        var limit = mech.limits.where((l) => l.motorName == name).firstOrNull;
-        if (limit != null) {
-          limit.motorName += ' motor';
-        }
-        var isReady = mech.isReadies.where((l) => l.motorName == name).firstOrNull;
-        if (isReady != null) {
-          isReady.motorName += ' motor';
-        }
-        var powerCommand = mech.powerCommands.where((p) => p.motorName == name).firstOrNull;
-        if (powerCommand != null) {
-          powerCommand.motorName += ' motor';
-        }
-        var cmdCal = mech.calibrationCommands.where((c) => c.motorName == name).firstOrNull;
-        if (cmdCal != null) {
-          cmdCal.motorName += ' motor';
-        }
-        var autoCal = mech.autoCalibrations.where((c) => c.motorName == name).firstOrNull;
-        if (autoCal != null) {
-          autoCal.motorName += ' motor';
-        }
-        if (mech.settersControlModes.containsKey(name)) {
-          mech.settersControlModes['$name motor'] = mech.settersControlModes.remove(name)!;
-        }
-        if (mech.defaultControlModes.containsKey(name)) {
-          mech.defaultControlModes['$name motor'] = mech.defaultControlModes.remove(name)!;
-        }
-        for (var state in mech.states) {
-          if (state.motorValues.containsKey(name)) {
-            state.motorValues['$name motor'] = state.motorValues.remove(name)!;
-          }
-        }
+      final motor = mech.motors[i];
+      final oldName = motor.name;
+
+      var newName = oldName.trim();
+      if (newName.isEmpty) newName = 'Unnamed Motor ${i + 1}';
+      if (newName == mech.name.trim()) newName += ' motor';
+
+      if (newName != oldName) {
+        mech.renameMotor(motor, oldName, newName);
       }
     }
 
     for (int i = 0; i < mech.sensors.length; i++) {
       if (mech.sensors[i].name.isEmpty) {
         mech.sensors[i].name = 'Unnamed Sensor ${i + 1}';
+      }
+    }
+
+    for (final constant in mech.namedConstants) {
+      final error = mech.validateConstant(
+        constant,
+        excluding: constant,
+      );
+
+      if (error != null) {
+        throw FormatException(
+          '${constant.javaReference(mech)}: $error',
+        );
       }
     }
 
@@ -1203,12 +1827,29 @@ class JavaCodeGenerator {
     sb.writeln('    public static final String $mechConstName = "${mech.name.toLowerCase()}";');
     sb.writeln('');
 
+    for (final constant in mech.namedConstants.where(
+      (constant) => constant.motor == null,
+    )) {
+      sb.writeln(
+        '    public static final double ${constant.javaName(mech)} = ${constant.expression};',
+      );
+    }
+
     // Motors Constants
     for (var motor in mech.motors) {
       String mConst = constantize(motor.name);
       String mClass = '${capitalize(motor.name)}Constants';
       
       sb.writeln('    public static final class $mClass {');
+
+      for (final constant in mech.namedConstants.where(
+        (constant) => identical(constant.motor, motor),
+      )) {
+        sb.writeln(
+          '        public static final double ${constant.javaName(mech)} = ${constant.expression};',
+        );
+      }
+
       sb.writeln('        public static final String ${mConst}_NAME = "${motor.name}";');
       sb.writeln('        public static final int ${mConst}_ID = ${motor.id.isEmpty ? '0' : motor.id};${_todo(motor.todoId)}');
       
@@ -1220,44 +1861,44 @@ class JavaCodeGenerator {
       sb.writeln('        public static final boolean ${mConst}_BRAKE = ${motor.brakeMode};${_todo(motor.todoBrakeMode)}');
       sb.writeln('        public static final boolean ${mConst}_INVERT = ${motor.inverted};${_todo(motor.todoInverted)}');
       
-      sb.writeln('        public static final double ${mConst}_MAX_CURRENT = ${motor.maxCurrent};${_todo(motor.todoMaxCurrent)}');
+      sb.writeln('        public static final double ${mConst}_MAX_CURRENT = ${motor.numericCode(mech, 'maxCurrent', motor.maxCurrent)};${_todo(motor.todoMaxCurrent)}');
       if (motor.useMaxVolt) {
-        sb.writeln('        public static final double ${mConst}_MAX_VOLTAGE = ${motor.maxVolt};${_todo(motor.todoMaxVolt)}');
+        sb.writeln('        public static final double ${mConst}_MAX_VOLTAGE = ${motor.numericCode(mech, 'maxVolt', motor.maxVolt)};${_todo(motor.todoMaxVolt)}');
       }
       if (motor.useRampUpTime) {
-        sb.writeln('        public static final double ${mConst}_RAMP_UP_TIME = ${motor.rampUpTime};${_todo(motor.todoRampUpTime)}');
+        sb.writeln('        public static final double ${mConst}_RAMP_UP_TIME = ${motor.numericCode(mech, 'rampUpTime', motor.rampUpTime)};${_todo(motor.todoRampUpTime)}');
       }
 
       if (motor.useRadiansMotor) {
-        sb.writeln('        public static final double ${mConst}_GEAR_RATIO = ${motor.gearRatio};${_todo(motor.todoGearRatio)}');
+        sb.writeln('        public static final double ${mConst}_GEAR_RATIO = ${motor.numericCode(mech, 'gearRatio', motor.gearRatio)};${_todo(motor.todoGearRatio)}');
       }
       if (motor.useMeterMotor) {
-        sb.writeln('        public static final double ${mConst}_GEAR_RATIO = ${motor.gearRatio};${_todo(motor.todoGearRatio)}');
-        sb.writeln('        public static final double ${mConst}_DIAMETER = ${motor.diameter};${_todo(motor.todoDiameter)}');
+        sb.writeln('        public static final double ${mConst}_GEAR_RATIO = ${motor.numericCode(mech, 'gearRatio', motor.gearRatio)};${_todo(motor.todoGearRatio)}');
+        sb.writeln('        public static final double ${mConst}_DIAMETER = ${motor.numericCode(mech, 'diameter', motor.diameter)};${_todo(motor.todoDiameter)}');
       }
 
       // PID & Advanced Control Constants
       if (motor.usePIDFF) {
-        sb.writeln('        public static final double ${mConst}_KP = ${motor.kP};${_todo(motor.todoPIDFF)}');
-        sb.writeln('        public static final double ${mConst}_KI = ${motor.kI};${_todo(motor.todoPIDFF)}');
-        sb.writeln('        public static final double ${mConst}_KD = ${motor.kD};${_todo(motor.todoPIDFF)}');
-        sb.writeln('        public static final double ${mConst}_KS = ${motor.kS};${_todo(motor.todoPIDFF)}');
-        sb.writeln('        public static final double ${mConst}_KV = ${motor.kV};${_todo(motor.todoPIDFF)}');
-        sb.writeln('        public static final double ${mConst}_KA = ${motor.kA};${_todo(motor.todoPIDFF)}');
-        sb.writeln('        public static final double ${mConst}_KG = ${motor.kG};${_todo(motor.todoPIDFF)}');
-        sb.writeln('        public static final double ${mConst}_KV2 = ${motor.kV2};${_todo(motor.todoPIDFF)}');
-        sb.writeln('        public static final double ${mConst}_KCOS = ${motor.kCos};${_todo(motor.todoPIDFF)}');
+        sb.writeln('        public static final double ${mConst}_KP = ${motor.numericCode(mech, 'kP', motor.kP)};${_todo(motor.todoPIDFF)}');
+        sb.writeln('        public static final double ${mConst}_KI = ${motor.numericCode(mech, 'kI', motor.kI)};${_todo(motor.todoPIDFF)}');
+        sb.writeln('        public static final double ${mConst}_KD = ${motor.numericCode(mech, 'kD', motor.kD)};${_todo(motor.todoPIDFF)}');
+        sb.writeln('        public static final double ${mConst}_KS = ${motor.numericCode(mech, 'kS', motor.kS)};${_todo(motor.todoPIDFF)}');
+        sb.writeln('        public static final double ${mConst}_KV = ${motor.numericCode(mech, 'kV', motor.kV)};${_todo(motor.todoPIDFF)}');
+        sb.writeln('        public static final double ${mConst}_KA = ${motor.numericCode(mech, 'kA', motor.kA)};${_todo(motor.todoPIDFF)}');
+        sb.writeln('        public static final double ${mConst}_KG = ${motor.numericCode(mech, 'kG', motor.kG)};${_todo(motor.todoPIDFF)}');
+        sb.writeln('        public static final double ${mConst}_KV2 = ${motor.numericCode(mech, 'kV2', motor.kV2)};${_todo(motor.todoPIDFF)}');
+        sb.writeln('        public static final double ${mConst}_KCOS = ${motor.numericCode(mech, 'kCos', motor.kCos)};${_todo(motor.todoPIDFF)}');
       }
       if (motor.useMotionMagic) {
-        sb.writeln('        public static final double ${mConst}_MAX_VELOCITY = ${motor.maxVelocity};${_todo(motor.todoMotionMagic)}');
-        sb.writeln('        public static final double ${mConst}_MAX_ACCELERATION = ${motor.maxAcceleration};${_todo(motor.todoMotionMagic)}');
-        sb.writeln('        public static final double ${mConst}_MAX_JERK = ${motor.maxJerk};${_todo(motor.todoMotionMagic)}');
+        sb.writeln('        public static final double ${mConst}_MAX_VELOCITY = ${motor.numericCode(mech, 'maxVelocity', motor.maxVelocity)};${_todo(motor.todoMotionMagic)}');
+        sb.writeln('        public static final double ${mConst}_MAX_ACCELERATION = ${motor.numericCode(mech, 'maxAcceleration', motor.maxAcceleration)};${_todo(motor.todoMotionMagic)}');
+        sb.writeln('        public static final double ${mConst}_MAX_JERK = ${motor.numericCode(mech, 'maxJerk', motor.maxJerk)};${_todo(motor.todoMotionMagic)}');
       }
-      sb.writeln('        public static final double ${mConst}_HIGH_CURRENT_THRESHOLD = ${motor.highCurrentThreshold};${_todo(motor.todoStallDetection)}');
-      sb.writeln('        public static final double ${mConst}_LOW_VELOCITY_THRESHOLD = ${motor.lowVelocityThreshold};${_todo(motor.todoStallDetection)}');
-      sb.writeln('        public static final double ${mConst}_STALL_CONFIRM_SECONDS = ${motor.stallConfirmSeconds};${_todo(motor.todoStallDetection)}');
+      sb.writeln('        public static final double ${mConst}_HIGH_CURRENT_THRESHOLD = ${motor.numericCode(mech, 'highCurrentThreshold', motor.highCurrentThreshold)};${_todo(motor.todoStallDetection)}');
+      sb.writeln('        public static final double ${mConst}_LOW_VELOCITY_THRESHOLD = ${motor.numericCode(mech, 'lowVelocityThreshold', motor.lowVelocityThreshold)};${_todo(motor.todoStallDetection)}');
+      sb.writeln('        public static final double ${mConst}_STALL_CONFIRM_SECONDS = ${motor.numericCode(mech, 'stallConfirmSeconds', motor.stallConfirmSeconds)};${_todo(motor.todoStallDetection)}');
       if (motor.useStuckDurationSeconds) {
-        sb.writeln('        public static final double ${mConst}_STUCK_DURATION_SECONDS = ${motor.stuckDurationSeconds};${_todo(motor.todoStallDetection)}');
+        sb.writeln('        public static final double ${mConst}_STUCK_DURATION_SECONDS = ${motor.numericCode(mech, 'stuckDurationSeconds', motor.stuckDurationSeconds)};${_todo(motor.todoStallDetection)}');
       }
 
       sb.writeln('');
@@ -1295,28 +1936,28 @@ class JavaCodeGenerator {
       // Limits Constants
       var limit = mech.limits.where((l) => l.motorName == motor.name).firstOrNull;
       if (limit != null) {
-        sb.writeln('        public static final double ${mConst}_MIN_LIMIT = ${limit.minLimit};${_todo(limit.todoMinLimit)}');
-        sb.writeln('        public static final double ${mConst}_MAX_LIMIT = ${limit.maxLimit};${_todo(limit.todoMaxLimit)}');
+        sb.writeln('        public static final double ${mConst}_MIN_LIMIT = ${limit.numericCode(mech, 'minLimit', limit.minLimit)};${_todo(limit.todoMinLimit)}');
+        sb.writeln('        public static final double ${mConst}_MAX_LIMIT = ${limit.numericCode(mech, 'maxLimit', limit.maxLimit)};${_todo(limit.todoMaxLimit)}');
       }
 
       var isReady = mech.isReadies.where((l) => l.motorName == motor.name).firstOrNull;
       if (isReady != null) {
-        sb.writeln('        public static final double ${mConst}_ALLOWED_ERROR = ${isReady.allowedError};${_todo(isReady.todoAllowedError)}');
+        sb.writeln('        public static final double ${mConst}_ALLOWED_ERROR = ${isReady.numericCode(mech, 'allowedError', isReady.allowedError)};${_todo(isReady.todoAllowedError)}');
       }
 
       var cmdCal = mech.calibrationCommands.where((c) => c.motorName == motor.name).firstOrNull;
       var autoCal = mech.autoCalibrations.where((c) => c.motorName == motor.name).firstOrNull;
       
       if (cmdCal != null) {
-        sb.writeln('        public static final double ${mConst}_CALIBRATION_POWER = ${cmdCal.power};${_todo(cmdCal.todoPower)}');
-        sb.writeln('        public static final double ${mConst}_CMD_CALIBRATION_RESET_POS = ${cmdCal.resetPos};${_todo(cmdCal.todoResetPos)}');
+        sb.writeln('        public static final double ${mConst}_CALIBRATION_POWER = ${cmdCal.numericCode(mech, 'power', cmdCal.power)};${_todo(cmdCal.todoPower)}');
+        sb.writeln('        public static final double ${mConst}_CMD_CALIBRATION_RESET_POS = ${cmdCal.numericCode(mech, 'resetPos', cmdCal.resetPos)};${_todo(cmdCal.todoResetPos)}');
         if (cmdCal.useStartDelay) {
-            sb.writeln('        public static final double ${mConst}_START_POWER = ${cmdCal.startPower};${_todo(cmdCal.todoStartPower)}');
-            sb.writeln('        public static final double ${mConst}_START_DELAY_SEC = ${cmdCal.startDelaySec};${_todo(cmdCal.todoStartDelay)}');
+            sb.writeln('        public static final double ${mConst}_START_POWER = ${cmdCal.numericCode(mech, 'startPower', cmdCal.startPower)};${_todo(cmdCal.todoStartPower)}');
+            sb.writeln('        public static final double ${mConst}_START_DELAY_SEC = ${cmdCal.numericCode(mech, 'startDelaySec', cmdCal.startDelaySec)};${_todo(cmdCal.todoStartDelay)}');
         }
       }
       if (autoCal != null) {
-        sb.writeln('        public static final double ${mConst}_AUTO_CALIBRATION_RESET_POS = ${autoCal.autoResetPos};${_todo(autoCal.todoResetPos)}');
+        sb.writeln('        public static final double ${mConst}_AUTO_CALIBRATION_RESET_POS = ${autoCal.numericCode(mech, 'autoResetPos', autoCal.autoResetPos)};${_todo(autoCal.todoResetPos)}');
       }
       
       sb.writeln('    }');
@@ -1461,7 +2102,13 @@ class JavaCodeGenerator {
         if (mech.statesType == 'fixed states') {
           List<String> values = [];
           for (var motor in mech.motors) {
-            values.add(state.motorValues[motor.name]?.toString() ?? '0.0');
+            values.add(
+              state.numericCode(
+                mech,
+                motor.name,
+                state.motorValues[motor.name] ?? '0.0',
+              ),
+            );
           }
           sb.write('        $stateName(${values.join(', ')})');
         } else {
@@ -1629,7 +2276,7 @@ class JavaCodeGenerator {
       sb.writeln('        withAutoCalibration(${mConst}_NAME, this::$methodName, ${mConst}_AUTO_CALIBRATION_RESET_POS);');
     }
 
-    if (!mech.isReadies.isEmpty()) {
+    if (mech.isReadies.isNotEmpty) {
       sb.writeln('        //to initiolize the is ready so we can see it write in elastic without using any command');
     }
     for (final ready in mech.isReadies) {
@@ -2049,7 +2696,8 @@ class JavaCodeGenerator {
     sb.writeln('  public static final ChassisConfig CHASSIS_CONFIG = new ChassisConfig(');
     sb.writeln('      NAME,');
     sb.writeln('      modules,');
-    sb.writeln('      PIGEON_CONFIG);');
+    sb.writeln('      PIGEON_CONFIG)');
+    sb.writeln('      .withMaxDriveVelocity(MAX_DRIVE_VELOCITY);');
     sb.writeln('');
     sb.writeln('  public static final Matrix<N3, N1> STATE_STD = new Matrix<>(new SimpleMatrix(new double[] { 0.05, 0.05, 0 }));');
     sb.writeln('');

@@ -9,13 +9,38 @@ import 'main.dart';
 
 class MotorEditorPage extends StatefulWidget {
   final MotorModel motor;
-  const MotorEditorPage({super.key, required this.motor});
+  final MechanismModel mechanism;
+
+  const MotorEditorPage({
+    super.key,
+    required this.motor,
+    required this.mechanism,
+  });
 
   @override
   State<MotorEditorPage> createState() => _MotorEditorPageState();
 }
 
 class _MotorEditorPageState extends State<MotorEditorPage> {
+  Widget _constantField(
+    String fieldName,
+    String value,
+    String label,
+    ValueChanged<String> onChanged, {
+    VoidCallback? onConstantSelected,
+  }) {
+    return NamedConstantField(
+      mechanism: widget.mechanism,
+      bindings: widget.motor,
+      fieldName: fieldName,
+      value: value,
+      label: label,
+      defaultMotor: widget.motor,
+      onChanged: onChanged,
+      onConstantSelected: onConstantSelected,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -23,6 +48,17 @@ class _MotorEditorPageState extends State<MotorEditorPage> {
         title: const Text('Motor Configuration'),
         backgroundColor: Theme.of(context).colorScheme.inversePrimary,
         elevation: 0,
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.functions),
+            tooltip: 'Named constants',
+            onPressed: () => showNamedConstantsDialog(
+              context,
+              widget.mechanism,
+              defaultMotor: widget.motor,
+            ),
+          ),
+        ],
       ),
       body: ListView(
         padding: const EdgeInsets.all(16.0),
@@ -33,7 +69,10 @@ class _MotorEditorPageState extends State<MotorEditorPage> {
                 child: AppTextFormField(
                   initialValue: widget.motor.name,
                   decoration: const InputDecoration(labelText: 'Motor Name', border: OutlineInputBorder()),
-                  onChanged: (val) => widget.motor.name = val,
+                  onChanged: (val) {
+                    widget.motor.name = val;
+                    widget.mechanism.constantsChanged();
+                  },
                   previewTransformer: (text) {
                     if (text.isEmpty) return '';
                       return JavaCodeGenerator.capitalize(text); 
@@ -135,6 +174,13 @@ class _MotorEditorPageState extends State<MotorEditorPage> {
             initialTodo: widget.motor.todoMaxCurrent,
             onChanged: (val) => widget.motor.maxCurrent = val,
             onTodoChanged: (todo) => widget.motor.todoMaxCurrent = todo,
+            inputBuilder: (onChanged, enable) => _constantField(
+              'maxCurrent',
+              widget.motor.maxCurrent,
+              'Max Current',
+              onChanged,
+              onConstantSelected: enable,
+            ),
           ),
           AutoCheckField(
             label: 'Max Voltage',
@@ -145,6 +191,13 @@ class _MotorEditorPageState extends State<MotorEditorPage> {
             onChanged: (val) => widget.motor.maxVolt = val,
             onUseChanged: (checked) => widget.motor.useMaxVolt = checked,
             onTodoChanged: (todo) => widget.motor.todoMaxVolt = todo,
+            inputBuilder: (onChanged, enable) => _constantField(
+              'maxVolt',
+              widget.motor.maxVolt,
+              'Max Voltage',
+              onChanged,
+              onConstantSelected: enable,
+            ),
           ),
           AutoCheckField(
             label: 'Ramp Up Time',
@@ -155,6 +208,13 @@ class _MotorEditorPageState extends State<MotorEditorPage> {
             onChanged: (val) => widget.motor.rampUpTime = val,
             onUseChanged: (checked) => widget.motor.useRampUpTime = checked,
             onTodoChanged: (todo) => widget.motor.todoRampUpTime = todo,
+            inputBuilder: (onChanged, enable) => _constantField(
+              'rampUpTime',
+              widget.motor.rampUpTime,
+              'Ramp Up Time',
+              onChanged,
+              onConstantSelected: enable,
+            ),
           ),
 
           const Divider(height: 32),
@@ -171,14 +231,17 @@ class _MotorEditorPageState extends State<MotorEditorPage> {
               _buildGroupedTextField(
                 label: 'High Current Threshold', initialValue: widget.motor.highCurrentThreshold, defaultValue: 7.0,
                 onChanged: (v) => widget.motor.highCurrentThreshold = v,
+                fieldName: 'highCurrentThreshold',
               ),
               _buildGroupedTextField(
                 label: 'Low Velocity Threshold', initialValue: widget.motor.lowVelocityThreshold, defaultValue: 0.5,
                 onChanged: (v) => widget.motor.lowVelocityThreshold = v,
+                fieldName: 'lowVelocityThreshold',
               ),
               _buildGroupedTextField(
                 label: 'stall Confirm Seconds', initialValue: widget.motor.stallConfirmSeconds, defaultValue: 0.2,
                 onChanged: (v) => widget.motor.stallConfirmSeconds = v,
+                fieldName: 'stallConfirmSeconds',
               ),
               _buildGroupedTextField(
                 label: 'Stuck Duration Seconds', initialValue: widget.motor.stuckDurationSeconds, defaultValue: 0.5,
@@ -187,6 +250,10 @@ class _MotorEditorPageState extends State<MotorEditorPage> {
                   value: widget.motor.useStuckDurationSeconds,
                   onChanged: (val) => setState(() => widget.motor.useStuckDurationSeconds = val ?? false),
                 ),
+                markAsUsed: () => setState(
+                  () => widget.motor.useStuckDurationSeconds = true,
+                ),
+                fieldName: 'stuckDurationSeconds',
               ),
             ],
           ),
@@ -218,12 +285,12 @@ class _MotorEditorPageState extends State<MotorEditorPage> {
                     onChanged: (val) => setState(() => widget.motor.todoGearRatio = val),
                   ),
                   Expanded(
-                    child: DoubleTextFormField(
-                      initialValue: widget.motor.gearRatio.toString(),
-                      decoration: const InputDecoration(labelText: 'Gear Ratio', border: OutlineInputBorder(), isDense: true),
-                      keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
-                      onChanged: (val) => widget.motor.gearRatio = val,
-                    ),
+                    _constantField(
+                      'gearRatio',
+                      widget.motor.gearRatio,
+                      'Gear Ratio',
+                      (v) => widget.motor.gearRatio = v,
+                    )
                   ),
                 ],
               ),
@@ -252,14 +319,12 @@ class _MotorEditorPageState extends State<MotorEditorPage> {
                         isTodo: widget.motor.todoGearRatio,
                         onChanged: (val) => setState(() => widget.motor.todoGearRatio = val),
                       ),
-                      Expanded(
-                        child: DoubleTextFormField(
-                          initialValue: widget.motor.gearRatio.toString(),
-                          decoration: const InputDecoration(labelText: 'Gear Ratio', border: OutlineInputBorder(), isDense: true),
-                          keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
-                          onChanged: (val) => widget.motor.gearRatio = val,
-                        ),
-                      ),
+                      _constantField(
+                        'gearRatio',
+                        widget.motor.gearRatio,
+                        'Gear Ratio',
+                        (v) => widget.motor.gearRatio = v,
+                      )
                     ],
                   ),
                   const SizedBox(height: 16),
@@ -270,12 +335,12 @@ class _MotorEditorPageState extends State<MotorEditorPage> {
                         onChanged: (val) => setState(() => widget.motor.todoDiameter = val),
                       ),
                       Expanded(
-                        child: DoubleTextFormField(
-                          initialValue: widget.motor.diameter.toString(),
-                          decoration: const InputDecoration(labelText: 'Diameter (Meters)', border: OutlineInputBorder(), isDense: true),
-                          keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
-                          onChanged: (val) => widget.motor.diameter = val,
-                        ),
+                        _constantField(
+                          'diameter',
+                          widget.motor.diameter,
+                          'Diameter (Meters)',
+                          (v) => widget.motor.diameter = v,
+                        )
                       ),
                     ],
                   ),
@@ -300,46 +365,55 @@ class _MotorEditorPageState extends State<MotorEditorPage> {
                 label: 'kP', initialValue: widget.motor.kP, defaultValue: 0.0,
                 onChanged: (v) => widget.motor.kP = v,
                 markAsUsed: () => setState(() => widget.motor.usePIDFF = true),
+                fieldName: 'kP',
               ),
               _buildGroupedTextField(
                 label: 'kI', initialValue: widget.motor.kI, defaultValue: 0.0,
                 onChanged: (v) => widget.motor.kI = v,
                 markAsUsed: () => setState(() => widget.motor.usePIDFF = true),
+                fieldName: 'kI',
               ),
               _buildGroupedTextField(
                 label: 'kD', initialValue: widget.motor.kD, defaultValue: 0.0,
                 onChanged: (v) => widget.motor.kD = v,
                 markAsUsed: () => setState(() => widget.motor.usePIDFF = true),
+                fieldName: 'kD',
               ),
               _buildGroupedTextField(
                 label: 'kS', initialValue: widget.motor.kS, defaultValue: 0.0,
                 onChanged: (v) => widget.motor.kS = v,
                 markAsUsed: () => setState(() => widget.motor.usePIDFF = true),
+                fieldName: 'kS',
               ),
               _buildGroupedTextField(
                 label: 'kV', initialValue: widget.motor.kV, defaultValue: 0.0,
                 onChanged: (v) => widget.motor.kV = v,
                 markAsUsed: () => setState(() => widget.motor.usePIDFF = true),
+                fieldName: 'kV',
               ),
               _buildGroupedTextField(
                 label: 'kA', initialValue: widget.motor.kA, defaultValue: 0.0,
                 onChanged: (v) => widget.motor.kA = v,
                 markAsUsed: () => setState(() => widget.motor.usePIDFF = true),
+                fieldName: 'kA',
               ),
               _buildGroupedTextField(
                 label: 'kG', initialValue: widget.motor.kG, defaultValue: 0.0,
                 onChanged: (v) => widget.motor.kG = v,
                 markAsUsed: () => setState(() => widget.motor.usePIDFF = true),
+                fieldName: 'kG',
               ),
               _buildGroupedTextField(
                 label: 'kCos', initialValue: widget.motor.kCos, defaultValue: 0.0,
                 onChanged: (v) => widget.motor.kCos = v,
                 markAsUsed: () => setState(() => widget.motor.usePIDFF = true),
+                fieldName: 'kCos',
               ),
               _buildGroupedTextField(
                 label: 'kV2', initialValue: widget.motor.kV2, defaultValue: 0.0,
                 onChanged: (v) => widget.motor.kV2 = v,
                 markAsUsed: () => setState(() => widget.motor.usePIDFF = true),
+                fieldName: 'kV2',
               ),
             ],
           ),
@@ -361,16 +435,19 @@ class _MotorEditorPageState extends State<MotorEditorPage> {
                 label: 'Max Velocity', initialValue: widget.motor.maxVelocity, defaultValue: 0.0,
                 onChanged: (v) => widget.motor.maxVelocity = v,
                 markAsUsed: () => setState(() => widget.motor.useMotionMagic = true),
+                fieldName: 'maxVelocity',
               ),
               _buildGroupedTextField(
                 label: 'Max Acceleration', initialValue: widget.motor.maxAcceleration, defaultValue: 0.0,
                 onChanged: (v) => widget.motor.maxAcceleration = v,
                 markAsUsed: () => setState(() => widget.motor.useMotionMagic = true),
+                fieldName: 'maxAcceleration',
               ),
               _buildGroupedTextField(
                 label: 'Max Jerk', initialValue: widget.motor.maxJerk, defaultValue: 0.0,
                 onChanged: (v) => widget.motor.maxJerk = v,
                 markAsUsed: () => setState(() => widget.motor.useMotionMagic = true),
+                fieldName: 'maxJerk',
               ),
             ],
           ),
@@ -418,6 +495,7 @@ class _MotorEditorPageState extends State<MotorEditorPage> {
   }
 
   Widget _buildGroupedTextField({
+    required String fieldName,
     required String label,
     required String? initialValue,
     required double defaultValue,
@@ -431,19 +509,13 @@ class _MotorEditorPageState extends State<MotorEditorPage> {
         children: [
           if (leading != null) leading,
           Expanded(
-            child: DoubleTextFormField(
-              initialValue: initialValue ?? defaultValue.toString(),
-              decoration: InputDecoration(
-                labelText: label,
-                border: const OutlineInputBorder(),
-                isDense: true,
-              ),
-              keyboardType: TextInputType.text,
-              onChanged: (val) {
+            child: _constantField(
+              fieldName,
+              initialValue ?? defaultValue.toString(),
+              label,
+              (val) {
                 onChanged(val.isEmpty ? defaultValue.toString() : val);
-                if (markAsUsed != null) {
-                  markAsUsed();
-                }
+                markAsUsed?.call();
               },
             ),
           ),

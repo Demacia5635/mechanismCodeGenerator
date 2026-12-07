@@ -28,27 +28,22 @@ class _MechanismEditorPageState extends State<MechanismEditorPage> {
   }
 
   void _openMotorEditor(MotorModel motor) async {
-    String oldName = motor.name;
-    
+    final oldName = motor.name;
+
     await Navigator.push(
       context,
-      MaterialPageRoute(builder: (context) => MotorEditorPage(motor: motor)),
+      MaterialPageRoute(
+        builder: (context) => MotorEditorPage(
+          motor: motor,
+          mechanism: widget.mechanism,
+        ),
+      ),
     );
-    
+
+    if (!mounted) return;
+
     setState(() {
-      if (oldName != motor.name) {
-        if (widget.mechanism.settersControlModes.containsKey(oldName)) {
-          widget.mechanism.settersControlModes[motor.name] = widget.mechanism.settersControlModes.remove(oldName)!;
-        }
-        if (widget.mechanism.defaultControlModes.containsKey(oldName)) {
-          widget.mechanism.defaultControlModes[motor.name] = widget.mechanism.defaultControlModes.remove(oldName)!;
-        }
-        for (var state in widget.mechanism.states) {
-          if (state.motorValues.containsKey(oldName)) {
-            state.motorValues[motor.name] = state.motorValues.remove(oldName)!;
-          }
-        }
-      }
+      widget.mechanism.renameMotor(motor, oldName, motor.name);
     });
   }
 
@@ -81,6 +76,25 @@ class _MechanismEditorPageState extends State<MechanismEditorPage> {
     );
   }
 
+  Widget _constantField(
+    ConstantBindings bindings,
+    String fieldName,
+    String value,
+    String label,
+    String motorName,
+    ValueChanged<String> onChanged,
+  ) {
+    return NamedConstantField(
+      mechanism: widget.mechanism,
+      bindings: bindings,
+      fieldName: fieldName,
+      value: value,
+      label: label,
+      defaultMotor: widget.mechanism.motorForName(motorName),
+      onChanged: onChanged,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     List<String> motorNames = widget.mechanism.getMotorNames();
@@ -89,6 +103,16 @@ class _MechanismEditorPageState extends State<MechanismEditorPage> {
     return Scaffold(
       appBar: AppBar(
         title: Text('Edit: ${widget.mechanism.name}'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.functions),
+            tooltip: 'Named constants',
+            onPressed: () => showNamedConstantsDialog(
+              context,
+              widget.mechanism,
+            ),
+          ),
+        ],
       ),
       body: ListView(
         padding: const EdgeInsets.all(16.0),
@@ -99,7 +123,10 @@ class _MechanismEditorPageState extends State<MechanismEditorPage> {
               labelText: 'Mechanism Name',
               border: OutlineInputBorder(),
             ),
-            onChanged: (val) => widget.mechanism.name = val.isEmpty ? 'Unnamed' : val,
+            onChanged: (val) {
+              widget.mechanism.name = val.isEmpty ? 'Unnamed' : val;
+              widget.mechanism.constantsChanged();
+            },
             previewTransformer: (text) {
               if (text.isEmpty) return '';
                 return JavaCodeGenerator.capitalize(text); 
@@ -123,6 +150,17 @@ class _MechanismEditorPageState extends State<MechanismEditorPage> {
           if (widget.mechanism.motors.isEmpty)
              const Text('No motors added yet.', style: TextStyle(color: Colors.grey)),
           ...widget.mechanism.motors.map((motor) => Card(
+            key: ObjectKey(motor),
+            onPressed: () {
+              final error = widget.mechanism.motorRemovalError(motor);
+
+              if (error != null) {
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error)));
+                return;
+              }
+
+              setState(() => widget.mechanism.removeMotor(motor));
+            },
             color: Colors.grey[850],
             child: ListTile(
               title: Text(motor.name.isEmpty ? 'Unnamed Motor' : motor.name),
@@ -237,6 +275,7 @@ class _MechanismEditorPageState extends State<MechanismEditorPage> {
                         ),
                       ),
                       ...widget.mechanism.states.map((stateCfg) => Card(
+                        key: ObjectKey(stateCfg),
                         color: Colors.grey[850],
                         margin: const EdgeInsets.all(8.0),
                         child: Padding(
@@ -281,12 +320,7 @@ class _MechanismEditorPageState extends State<MechanismEditorPage> {
                                         ),
                                         Expanded(
                                           flex: 3,
-                                          child: DoubleTextFormField(
-                                            initialValue: stateCfg.motorValues[mName].toString(),
-                                            decoration: const InputDecoration(labelText: 'Value', border: OutlineInputBorder(), isDense: true),
-                                            keyboardType: TextInputType.number,
-                                            onChanged: (val) => stateCfg.motorValues[mName] = double.tryParse(val) ?? 0.0,
-                                          ),
+                                          _constantField(stateCfg, mName, stateCfg.motorValues[mName] ?? '0.0', 'Value', mName, (v) => stateCfg.motorValues[mName] = v)
                                         ),
                                       ],
                                     ),
@@ -322,6 +356,7 @@ class _MechanismEditorPageState extends State<MechanismEditorPage> {
               maintainState: true,
               children: [
                 ...widget.mechanism.limits.map((limit) => Padding(
+                  key: ObjectKey(limit),
                   padding: const EdgeInsets.all(8.0),
                   child: Row(
                     children: [
@@ -340,12 +375,7 @@ class _MechanismEditorPageState extends State<MechanismEditorPage> {
                         onChanged: (val) => setState(() => limit.todoMinLimit = val),
                       ),
                       Expanded(
-                        child: DoubleTextFormField(
-                          initialValue: limit.minLimit.toString(),
-                          decoration: const InputDecoration(labelText: 'Min Limit', border: OutlineInputBorder(), isDense: true),
-                          keyboardType: TextInputType.number,
-                          onChanged: (val) => limit.minLimit = val,
-                        ),
+                        _constantField(limit, 'minLimit', limit.minLimit, 'Min Limit', limit.motorName, (v) => limit.minLimit = v)
                       ),
                       const SizedBox(width: 8),
                       _buildTodoFlag(
@@ -353,12 +383,7 @@ class _MechanismEditorPageState extends State<MechanismEditorPage> {
                         onChanged: (val) => setState(() => limit.todoMaxLimit = val),
                       ),
                       Expanded(
-                        child: DoubleTextFormField(
-                          initialValue: limit.maxLimit.toString(),
-                          decoration: const InputDecoration(labelText: 'Max Limit', border: OutlineInputBorder(), isDense: true),
-                          keyboardType: TextInputType.number,
-                          onChanged: (val) => limit.maxLimit = val,
-                        ),
+                        _constantField(limit, 'maxLimit', limit.maxLimit, 'Max Limit', limit.motorName, (v) => limit.maxLimit = v)
                       ),
                       IconButton(
                         icon: const Icon(Icons.delete, color: Colors.redAccent),
@@ -383,6 +408,7 @@ class _MechanismEditorPageState extends State<MechanismEditorPage> {
               maintainState: true,
               children: [
                 ...widget.mechanism.isReadies.map((isReadyConfig) => Padding(
+                  key: ObjectKey(isReadyConfig),
                   padding: const EdgeInsets.all(8.0),
                   child: Row(
                     children: [
@@ -401,12 +427,7 @@ class _MechanismEditorPageState extends State<MechanismEditorPage> {
                         onChanged: (val) => setState(() => isReadyConfig.todoAllowedError = val),
                       ),
                       Expanded(
-                        child: DoubleTextFormField(
-                          initialValue: isReadyConfig.allowedError,
-                          decoration: const InputDecoration(labelText: 'Allowed Error', border: OutlineInputBorder(), isDense: true),
-                          keyboardType: TextInputType.number,
-                          onChanged: (val) => isReadyConfig.allowedError = val,
-                        ),
+                        _constantField(isReadyConfig, 'allowedError', isReadyConfig.allowedError, 'Allowed Error', isReadyConfig.motorName, (v) => isReadyConfig.allowedError = v)
                       ),
                       IconButton(
                         icon: const Icon(Icons.delete, color: Colors.redAccent),
@@ -431,6 +452,7 @@ class _MechanismEditorPageState extends State<MechanismEditorPage> {
               maintainState: true,
               children: [
                 ...widget.mechanism.powerCommands.map((pCmd) => Padding(
+                  key: ObjectKey(pCmd),
                   padding: const EdgeInsets.all(8.0),
                   child: Row(
                     children: [
@@ -476,6 +498,7 @@ class _MechanismEditorPageState extends State<MechanismEditorPage> {
               maintainState: true,
               children: [
                 ...widget.mechanism.autoCalibrations.map((autoCalibration) => Padding(
+                  key: ObjectKey(autoCalibration),
                   padding: const EdgeInsets.all(8.0),
                   child: Row(
                     children: [
@@ -517,12 +540,7 @@ class _MechanismEditorPageState extends State<MechanismEditorPage> {
                         onChanged: (val) => setState(() => autoCalibration.todoResetPos = val),
                       ),
                       Expanded(
-                        child: DoubleTextFormField(
-                          initialValue: autoCalibration.autoResetPos.toString(),
-                          decoration: const InputDecoration(labelText: 'Auto Reset Pos', border: OutlineInputBorder(), isDense: true),
-                          keyboardType: TextInputType.number,
-                          onChanged: (val) => autoCalibration.autoResetPos = val,
-                        ),
+                        _constantField(autoCalibration, 'autoResetPos', autoCalibration.autoResetPos, 'Auto Reset Pos', autoCalibration.motorName, (v) => autoCalibration.autoResetPos = v)
                       ),
                       IconButton(
                         icon: const Icon(Icons.delete, color: Colors.redAccent),
@@ -547,6 +565,7 @@ class _MechanismEditorPageState extends State<MechanismEditorPage> {
               maintainState: true,
               children: [
                 ...widget.mechanism.calibrationCommands.map((cmd) => Padding(
+                  key: ObjectKey(cmd),
                   padding: const EdgeInsets.all(8.0),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -599,12 +618,7 @@ class _MechanismEditorPageState extends State<MechanismEditorPage> {
                             onChanged: (val) => setState(() => cmd.todoPower = val),
                           ),
                           Expanded(
-                            child: DoubleTextFormField(
-                              initialValue: cmd.power.toString(),
-                              decoration: const InputDecoration(labelText: 'Power', border: OutlineInputBorder(), isDense: true),
-                              keyboardType: TextInputType.number,
-                              onChanged: (val) => cmd.power = val,
-                            ),
+                            _constantField(cmd, 'power', cmd.power, 'Power', cmd.motorName, (v) => cmd.power = v)
                           ),
                           const SizedBox(width: 8),
                           _buildTodoFlag(
@@ -612,12 +626,7 @@ class _MechanismEditorPageState extends State<MechanismEditorPage> {
                             onChanged: (val) => setState(() => cmd.todoResetPos = val),
                           ),
                           Expanded(
-                            child: DoubleTextFormField(
-                              initialValue: cmd.resetPos.toString(),
-                              decoration: const InputDecoration(labelText: 'Reset Pos', border: OutlineInputBorder(), isDense: true),
-                              keyboardType: TextInputType.number,
-                              onChanged: (val) => cmd.resetPos = val,
-                            ),
+                            _constantField(cmd, 'resetPos', cmd.resetPos, 'Reset Pos', cmd.motorName, (v) => cmd.resetPos = v)
                           ),
                         ],
                       ),
@@ -635,12 +644,7 @@ class _MechanismEditorPageState extends State<MechanismEditorPage> {
                               onChanged: (val) => setState(() => cmd.todoStartPower = val),
                             ),
                             Expanded(
-                              child: DoubleTextFormField(
-                                initialValue: cmd.startPower.toString(),
-                                decoration: const InputDecoration(labelText: 'Start Power', border: OutlineInputBorder(), isDense: true),
-                                keyboardType: TextInputType.number,
-                                onChanged: (val) => cmd.startPower = val,
-                              ),
+                              _constantField(cmd, 'startPower', cmd.startPower, 'Start Power', cmd.motorName, (v) => cmd.startPower = v)
                             ),
                             const SizedBox(width: 8),
                             _buildTodoFlag(
@@ -648,12 +652,7 @@ class _MechanismEditorPageState extends State<MechanismEditorPage> {
                               onChanged: (val) => setState(() => cmd.todoStartDelay = val),
                             ),
                             Expanded(
-                              child: DoubleTextFormField(
-                                initialValue: cmd.startDelaySec.toString(),
-                                decoration: const InputDecoration(labelText: 'Start Delay (sec)', border: OutlineInputBorder(), isDense: true),
-                                keyboardType: TextInputType.number,
-                                onChanged: (val) => cmd.startDelaySec = val,
-                              ),
+                              _constantField(cmd, 'startDelaySec', cmd.startDelaySec, 'Start Delay(sec)', cmd.motorName, (v) => cmd.startDelaySec = v)
                             ),
                           ],
                         ),
@@ -691,6 +690,7 @@ class _MechanismEditorPageState extends State<MechanismEditorPage> {
                     List<String> currentModes = widget.mechanism.settersControlModes[mName] ?? [];
 
                     return Column(
+                      key: ValueKey(mName),
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Padding(
@@ -711,6 +711,7 @@ class _MechanismEditorPageState extends State<MechanismEditorPage> {
                           List<String> availableDropdownModes = allModes.where((m) => !currentModes.contains(m) || m == mode).toList();
 
                           return Padding(
+                            key: ValueKey(mode),
                             padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 6.0),
                             child: Row(
                               children: [

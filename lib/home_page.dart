@@ -75,8 +75,17 @@ class _HomePageState extends State<HomePage> {
   Future<void> _generateAllCode() async {
     
     Map<String, String> allFiles = {};
-    for (var mech in _mechanisms) {
-      allFiles.addAll(JavaCodeGenerator.generateMechanismFiles(mech));
+    try {
+      for (var mech in _mechanisms) {
+        allFiles.addAll(JavaCodeGenerator.generateMechanismFiles(mech));
+      }
+    } on FormatException catch (error) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(error.message)),
+      );
+      return;
     }
 
     if (_chassis.makeChassis) {
