@@ -13,6 +13,26 @@ void main() {
 // DATA MODELS
 // ==========================================
 
+String _constantOwnerName(MechanismModel mechanism, MotorModel? motor) {
+  final mechanismName = mechanism.name.trim();
+  if (motor == null) return mechanismName.isEmpty ? 'Unnamed' : mechanismName;
+
+  var name = motor.name.trim();
+  if (name.isEmpty) {
+    name = 'Unnamed Motor ${mechanism.motors.indexOf(motor) + 1}';
+  }
+
+  if (JavaCodeGenerator.capitalize(name) ==
+      JavaCodeGenerator.capitalize(mechanismName)) {
+    name += ' motor';
+  }
+
+  return name;
+}
+
+String _constantClassName(MechanismModel mechanism, MotorModel? motor) =>
+    '${JavaCodeGenerator.capitalize(_constantOwnerName(mechanism, motor))}Constants';
+
 class NamedConstant {
   NamedConstant({
     required this.name,
@@ -23,31 +43,496 @@ class NamedConstant {
   String name;
   String expression;
   MotorModel? motor;
+  BoundExpression? bound;
 
-  String javaName(MechanismModel mechanism) {
-    final owner = motor?.name ?? mechanism.name;
-    return '${JavaCodeGenerator.constantize(owner)}_'
-        '${JavaCodeGenerator.constantize(name)}';
-  }
+  String javaName(MechanismModel mechanism) =>
+      '${JavaCodeGenerator.constantize(_constantOwnerName(mechanism, motor))}_'
+      '${JavaCodeGenerator.constantize(name.trim())}';
 
-  String javaReference(MechanismModel mechanism) {
-    final ownerClass = motor == null
-        ? '${JavaCodeGenerator.capitalize(mechanism.name)}Constants'
-        : '${JavaCodeGenerator.capitalize(motor!.name)}Constants';
-
-    return '$ownerClass.${javaName(mechanism)}';
-  }
+  String javaReference(MechanismModel mechanism) =>
+      '${_constantClassName(mechanism, motor)}.${javaName(mechanism)}';
 }
 
 mixin ConstantBindings {
-  final Map<String, NamedConstant> constantRefs = {};
+  final Map<String, BoundExpression> constantRefs = {};
 
   String numericCode(
     MechanismModel mechanism,
     String field,
-    String expression,
+    String fallback,
   ) {
-    return constantRefs[field]?.javaReference(mechanism) ?? expression;
+    final owner = mechanism.expressionOwner(this);
+    final expression = constantRefs.putIfAbsent(
+      field,
+      () => BoundExpression.bind(fallback, mechanism, owner),
+    );
+
+    try {
+      return mechanism._expressionJava(
+        expression,
+        owner,
+        record: this is! StateConfig,
+      );
+    } on FormatException catch (error) {
+      throw FormatException(
+        '${_constantClassName(mechanism, owner)}.$field: ${error.message}',
+        error.source,
+        error.offset,
+      );
+    }
+  }
+}
+
+class BoundExpression {
+  BoundExpression._(this.parts);
+
+  final List<Object> parts;
+
+  static final _tokens = RegExp(
+    r'(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]*)?'
+    r'|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]*)*',
+  );
+
+  factory BoundExpression.bind(
+    String text,
+    MechanismModel mechanism,
+    MotorModel? owner,
+  ) {
+    final symbols = mechanism.symbols(owner);
+    final parts = <Object>[];
+    var start = 0;
+
+    for (final match in _tokens.allMatches(text)) {
+      final constant = symbols[match.group(0)!];
+
+      if (constant == null ||
+          (match.start > 0 &&
+              RegExp(r'[A-Za-z0-9_.]').hasMatch(text[match.start - 1]))) {
+        continue;
+      }
+
+      if (start < match.start) {
+        parts.add(text.substring(start, match.start));
+      }
+
+      parts.add(constant);
+      start = match.end;
+    }
+
+    if (start < text.length) {
+      parts.add(text.substring(start));
+    }
+
+    return BoundExpression._(parts);
+  }
+
+  Set<NamedConstant> get references =>
+      parts.whereType<NamedConstant>().toSet();
+
+  String render(MechanismModel mechanism, MotorModel? owner) =>
+      parts.map((part) {
+        if (part is String) return part;
+
+        final constant = part as NamedConstant;
+        return constant.motor == null || identical(constant.motor, owner)
+            ? constant.javaName(mechanism)
+            : constant.javaReference(mechanism);
+      }).join();
+
+  void refresh(MechanismModel mechanism, MotorModel? owner) {
+    final refreshed = <Object>[];
+
+    for (final part in parts) {
+      if (part is String) {
+        refreshed.addAll(
+          BoundExpression.bind(part, mechanism, owner).parts,
+        );
+      } else {
+        refreshed.add(part);
+      }
+    }
+
+    parts
+      ..clear()
+      ..addAll(refreshed);
+  }
+}
+
+extension ConstantExpressions on MechanismModel {
+  MotorModel? expressionOwner(ConstantBindings model) {
+    if (model is MotorModel) return model;
+    if (model is LimitConfig) return motorForName(model.motorName);
+    if (model is IsReadyConfig) return motorForName(model.motorName);
+    if (model is AutoCalibrationConfig) return motorForName(model.motorName);
+    if (model is CalibrationCmdConfig) return motorForName(model.motorName);
+    return null;
+  }
+
+  Map<String, NamedConstant> symbols(MotorModel? owner) {
+    final result = <String, NamedConstant>{};
+
+    for (final constant in namedConstants) {
+      result[constant.javaReference(this)] = constant;
+
+      if (constant.motor == null || identical(constant.motor, owner)) {
+        result[constant.javaName(this)] = constant;
+      }
+    }
+
+    return result;
+  }
+
+  List<String> constantSuggestions(MotorModel? owner) =>
+      namedConstants.map((constant) {
+        return constant.motor == null || identical(constant.motor, owner)
+            ? constant.javaName(this)
+            : constant.javaReference(this);
+      }).toSet().toList()
+        ..sort();
+
+  String constantText(
+    ConstantBindings model,
+    String key,
+    String fallback,
+  ) {
+    final owner = expressionOwner(model);
+    final expression = model.constantRefs.putIfAbsent(
+      key,
+      () => BoundExpression.bind(fallback, this, owner),
+    );
+
+    expression.refresh(this, owner);
+    return expression.render(this, owner);
+  }
+
+  void setConstantText(
+    ConstantBindings model,
+    String key,
+    String text,
+  ) {
+    model.constantRefs[key] = BoundExpression.bind(
+      text,
+      this,
+      expressionOwner(model),
+    );
+  }
+
+  void refreshReferences() {
+    for (final model in _numericModels) {
+      for (final expression in model.constantRefs.values) {
+        expression.refresh(this, expressionOwner(model));
+      }
+    }
+
+    for (final constant in namedConstants) {
+      final expression = constant.bound ??= BoundExpression.bind(
+        constant.expression,
+        this,
+        constant.motor,
+      );
+
+      expression.refresh(this, constant.motor);
+    }
+  }
+
+  String? expressionError(String text, MotorModel? owner) {
+    try {
+      final available = symbols(owner);
+
+      ConstantExpression.rewrite(
+        text,
+        (name) => available[name]?.javaReference(this),
+      );
+
+      return null;
+    } on FormatException catch (error) {
+      return error.message;
+    }
+  }
+
+  String _expressionJava(
+    BoundExpression expression,
+    MotorModel? owner, {
+    required bool record,
+  }) {
+    expression.refresh(this, owner);
+
+    for (final reference in expression.references) {
+      if (!namedConstants.contains(reference)) {
+        throw FormatException(
+          'Constant "${reference.name}" no longer exists.',
+        );
+      }
+    }
+
+    final available = symbols(owner);
+
+    return ConstantExpression.rewrite(
+      expression.render(this, owner),
+      (name) {
+        final constant = available[name];
+        if (constant == null) return null;
+
+        if (record &&
+            runtimeConstants.contains(constant) &&
+            !identical(owner, constant.motor)) {
+          initializationDependencies
+              .putIfAbsent(owner, () => <MotorModel?>{})
+              .add(constant.motor);
+        }
+
+        return constant.javaReference(this);
+      },
+    );
+  }
+
+  String customJava(NamedConstant constant) => _expressionJava(
+        constant.bound ??= BoundExpression.bind(
+          constant.expression,
+          this,
+          constant.motor,
+        ),
+        constant.motor,
+        record: true,
+      );
+
+  List<NamedConstant> orderedConstants() {
+    refreshReferences();
+    runtimeConstants.clear();
+
+    final ordered = <NamedConstant>[];
+    final visiting = <NamedConstant>[];
+    final complete = <NamedConstant>{};
+
+    void visit(NamedConstant constant) {
+      if (complete.contains(constant)) return;
+
+      if (visiting.contains(constant)) {
+        final cycle = [
+          ...visiting.skip(visiting.indexOf(constant)),
+          constant,
+        ];
+
+        throw FormatException(
+          'Circular constants: '
+          '${cycle.map((c) => c.javaReference(this)).join(' -> ')}.',
+        );
+      }
+
+      final java = _expressionJava(
+        constant.bound!,
+        constant.motor,
+        record: false,
+      );
+
+      visiting.add(constant);
+
+      for (final dependency in constant.bound!.references) {
+        visit(dependency);
+      }
+
+      if (java.contains('Math.toRadians(') ||
+          constant.bound!.references.any(runtimeConstants.contains)) {
+        runtimeConstants.add(constant);
+      }
+
+      visiting.removeLast();
+      complete.add(constant);
+      ordered.add(constant);
+    }
+
+    for (final constant in namedConstants) {
+      visit(constant);
+    }
+
+    return ordered;
+  }
+
+  void validateInitialization() {
+    final visiting = <MotorModel?>[];
+    final complete = <MotorModel?>{};
+
+    void visit(MotorModel? owner) {
+      if (complete.contains(owner)) return;
+
+      if (visiting.contains(owner)) {
+        final cycle = [
+          ...visiting.skip(visiting.indexOf(owner)),
+          owner,
+        ];
+
+        throw FormatException(
+          'Circular initialization: '
+          '${cycle.map((motor) => _constantClassName(this, motor)).join(' -> ')}. '
+          'Move the shared constants to the mechanism.',
+        );
+      }
+
+      visiting.add(owner);
+
+      for (final target
+          in initializationDependencies[owner] ?? <MotorModel?>{}) {
+        visit(target);
+      }
+
+      visiting.removeLast();
+      complete.add(owner);
+    }
+
+    for (final owner in initializationDependencies.keys) {
+      visit(owner);
+    }
+  }
+}
+
+class ConstantExpression {
+  ConstantExpression._(this._text, this._resolve);
+
+  final String _text;
+  final String? Function(String identifier) _resolve;
+  int _position = 0;
+
+  static final _number = RegExp(
+    r'(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?',
+  );
+
+  static final _identifier = RegExp(
+    r'[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*',
+  );
+
+  static final _spaces = RegExp(r'\s*');
+
+  static const _builtins = {
+    'Math.PI',
+    'Math.E',
+    'Math.toRadians',
+    'Double.POSITIVE_INFINITY',
+    'Double.NEGATIVE_INFINITY',
+  };
+
+  static String rewrite(
+    String text,
+    String? Function(String identifier) resolve,
+  ) {
+    final parser = ConstantExpression._(text, resolve);
+    final result = parser._expression();
+
+    if (parser._peek().isNotEmpty) {
+      parser._fail('Expected an operator or the end of the expression.');
+    }
+
+    return result;
+  }
+
+  static String rewriteIdentifiers(
+    String text,
+    String? Function(String identifier) resolve,
+  ) {
+    final tokens = RegExp(
+      r'(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]*)?'
+      r'|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]*)*',
+    );
+
+    return text.replaceAllMapped(tokens, (match) {
+      final token = match.group(0)!;
+
+      if (_builtins.contains(token) ||
+          _identifier.matchAsPrefix(token)?.end != token.length ||
+          (match.start > 0 &&
+              RegExp(r'[A-Za-z0-9_.]').hasMatch(text[match.start - 1]))) {
+        return token;
+      }
+
+      return resolve(token) ?? token;
+    });
+  }
+
+  String _peek() {
+    _position = _spaces.matchAsPrefix(_text, _position)!.end;
+    return _position == _text.length ? '' : _text[_position];
+  }
+
+  Never _fail(String message, [int? offset]) {
+    throw FormatException(message, _text, offset ?? _position);
+  }
+
+  void _expect(String character) {
+    if (_peek() != character) _fail('Expected "$character".');
+    _position++;
+  }
+
+  String _expression() {
+    var result = _term();
+
+    while (true) {
+      final op = _peek();
+      if (op != '+' && op != '-') return result;
+
+      _position++;
+      result = '$result $op ${_term()}';
+    }
+  }
+
+  String _term() {
+    var result = _unary();
+
+    while (true) {
+      final op = _peek();
+      if (op != '*' && op != '/') return result;
+
+      _position++;
+      result = '$result $op ${_unary()}';
+    }
+  }
+
+  String _unary() {
+    final op = _peek();
+    if (op != '+' && op != '-') return _primary();
+
+    _position++;
+    return '$op ${_unary()}';
+  }
+
+  String _primary() {
+    if (_peek() == '(') {
+      _position++;
+      final expression = _expression();
+      _expect(')');
+      return '($expression)';
+    }
+
+    final number = _number.matchAsPrefix(_text, _position);
+    if (number != null) {
+      _position = number.end;
+      return number.group(0)!;
+    }
+
+    final match = _identifier.matchAsPrefix(_text, _position);
+    if (match == null) {
+      _fail('Expected a number, constant, or "(".');
+    }
+
+    final name = match.group(0)!;
+    _position = match.end;
+
+    if (name == 'Math.toRadians') {
+      _expect('(');
+      final argument = _expression();
+      _expect(')');
+      return 'Math.toRadians($argument)';
+    }
+
+    if (_builtins.contains(name)) return name;
+
+    final replacement = _resolve(name)?.trim();
+
+    if (replacement == null || replacement.isEmpty) {
+      _fail('Unknown constant "$name".', match.start);
+    }
+
+    return _identifier.matchAsPrefix(replacement)?.end == replacement.length
+        ? replacement
+        : '($replacement)';
   }
 }
 
@@ -227,6 +712,8 @@ class MechanismModel extends ChangeNotifier {
   Map<String, List<String>> settersControlModes = {};
   
   final List<NamedConstant> namedConstants = [];
+  final initializationDependencies = <MotorModel?, Set<MotorModel?>>{};
+  final runtimeConstants = <NamedConstant>{};
 
   Iterable<ConstantBindings> get _numericModels sync* {
     yield* motors;
@@ -248,18 +735,26 @@ class MechanismModel extends ChangeNotifier {
 
       if (motor.name == name || displayName == name) return motor;
     }
+
     return null;
   }
 
   bool constantInUse(NamedConstant constant) {
+    refreshReferences();
+
     return _numericModels.any(
-      (model) => model.constantRefs.values.any(
-        (selected) => identical(selected, constant),
-      ),
-    );
+          (model) => model.constantRefs.values.any(
+            (expression) => expression.references.contains(constant),
+          ),
+        ) ||
+        namedConstants.any(
+          (other) =>
+              !identical(other, constant) &&
+              other.bound!.references.contains(constant),
+        );
   }
 
-  String? validateConstant(
+    String? validateConstant(
     NamedConstant candidate, {
     NamedConstant? excluding,
   }) {
@@ -268,9 +763,11 @@ class MechanismModel extends ChangeNotifier {
     if (!RegExp(r'^[A-Z_][A-Z0-9_]*$').hasMatch(suffix)) {
       return 'Use a name such as MIDDLE or HOLD_POWER.';
     }
+
     if (candidate.expression.trim().isEmpty) {
       return 'Enter a value or a Math expression.';
     }
+
     if (candidate.motor != null && !motors.contains(candidate.motor)) {
       return 'Choose an existing motor or the mechanism.';
     }
@@ -298,7 +795,7 @@ class MechanismModel extends ChangeNotifier {
       '${JavaCodeGenerator.constantize(name)}_NAME',
       for (final motor in motors)
         for (final reserved in motorReserved)
-          '${JavaCodeGenerator.constantize(motor.name)}_$reserved',
+          '${JavaCodeGenerator.constantize(_constantOwnerName(this, motor))}_$reserved',
       for (final sensor in sensors)
         for (final reserved in sensorReserved)
           '${JavaCodeGenerator.constantize('${sensor.name} ${sensor.sensorType}')}_$reserved',
@@ -312,6 +809,7 @@ class MechanismModel extends ChangeNotifier {
 
     for (final existing in namedConstants) {
       if (identical(existing, excluding)) continue;
+
       if (existing.javaName(this) == fullName) {
         return 'A constant with this generated name already exists.';
       }
@@ -379,7 +877,8 @@ class MechanismModel extends ChangeNotifier {
     constantsChanged();
   }
 
-  String? motorRemovalError(MotorModel motor) {
+    String? motorRemovalError(MotorModel motor) {
+    refreshReferences();
     final aliases = _motorNameAliases(motor, motor.name);
 
     bool usesOwnedConstant(
@@ -389,7 +888,9 @@ class MechanismModel extends ChangeNotifier {
       return model.constantRefs.entries.any(
         (entry) =>
             !(omitFields?.contains(entry.key) ?? false) &&
-            identical(entry.value.motor, motor),
+            entry.value.references.any(
+              (constant) => identical(constant.motor, motor),
+            ),
       );
     }
 
@@ -406,6 +907,13 @@ class MechanismModel extends ChangeNotifier {
     ];
 
     final inUse =
+        namedConstants.any(
+          (constant) =>
+              !identical(constant.motor, motor) &&
+              constant.bound!.references.any(
+                (used) => identical(used.motor, motor),
+              ),
+        ) ||
         remainingModels.any((model) => usesOwnedConstant(model)) ||
         states.any(
           (state) => usesOwnedConstant(state, omitFields: aliases),
@@ -413,7 +921,7 @@ class MechanismModel extends ChangeNotifier {
 
     if (inUse) {
       return 'A constant owned by this motor is used elsewhere. '
-          'Move that constant to the mechanism, or replace its uses first.';
+          'Replace its uses in remaining fields and constants first.';
     }
 
     return null;
@@ -798,6 +1306,7 @@ class DoubleTextFormField extends StatefulWidget {
     this.keyboardType,
     this.obscureText = false,
     this.maxLines = 1,
+    this.suggestions = const [],
   });
 
   final TextEditingController? controller;
@@ -808,300 +1317,289 @@ class DoubleTextFormField extends StatefulWidget {
   final TextInputType? keyboardType;
   final bool obscureText;
   final int? maxLines;
+  final List<String> suggestions;
 
   @override
   State<DoubleTextFormField> createState() => _DoubleTextFormFieldState();
 }
 
-class _Suggestion {
-  const _Suggestion(this.insertText, {this.cursorOffsetFromEnd = 0});
-  final String insertText;
-  final int cursorOffsetFromEnd;
-}
-
-class _WordMatch {
-  _WordMatch(this.start, this.end, this.suggestions);
-  final int start;
-  final int end;
-  final List<_Suggestion> suggestions;
-}
-
 class _DoubleTextFormFieldState extends State<DoubleTextFormField> {
-  static const List<_Suggestion> _knownTokens = [
-    _Suggestion('Math.PI'),
-    _Suggestion('Math.E'),
-    _Suggestion('Math.toRadians()', cursorOffsetFromEnd: 1),
-    _Suggestion('Double.POSITIVE_INFINITY'),
-    _Suggestion('Double.NEGATIVE_INFINITY'),
+  static const _builtIns = [
+    'Math.PI',
+    'Math.E',
+    'Math.toRadians()',
+    'Double.POSITIVE_INFINITY',
+    'Double.NEGATIVE_INFINITY',
   ];
 
-  static final RegExp _wordCharRegex = RegExp(r'[A-Za-z_.]');
-  static final RegExp _allowedCharRegex = RegExp(r'[0-9A-Za-z_.+\-*/() ]');
+  static final _tokenCharacter = RegExp(r'[A-Za-z0-9_.$]');
 
-  static final RegExp _equationRegex = RegExp(
-    r'^\s*(?:[(]*\s*[+\-]?\s*(?:(?:\d+(?:\.\d*)?|Math\.(?:PI|E)|Math\.toRadians\s*[(]*\s*[+\-]?\s*(?:\d+(?:\.\d*)?|Math\.(?:PI|E))\s*[)]*)\s*[)]*\s*[+*/\-]\s*[(]*\s*[+\-]?\s*)*(?:(?:\d+(?:\.\d*)?|Math\.(?:PI|E)|Math\.toRadians\s*[(]*\s*[+\-]?\s*(?:\d+(?:\.\d*)?|Math\.(?:PI|E))\s*[)]*)\s*[)]*\s*|M(?:a(?:t(?:h(?:\.(?:PI?|E|t(?:o(?:R(?:a(?:d(?:i(?:a(?:n(?:s(?:\s*[(]*\s*[+\-]?\s*(?:\d+(?:\.\d*)?|Math\.(?:PI|E))?\s*[)]*)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?|D(?:o(?:u(?:b(?:l(?:e(?:\.(?:P(?:O(?:S(?:I(?:T(?:I(?:V(?:E(?:_(?:I(?:N(?:F(?:I(?:N(?:I(?:T(?:Y?)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?|N(?:E(?:G(?:A(?:T(?:I(?:V(?:E(?:_(?:I(?:N(?:F(?:I(?:N(?:I(?:T(?:Y?)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?)\s*$',
-  );
-
-  late final FocusNode _focusNode;
-  late final TextEditingController _controller;
-
-  Timer? _errorTimer;
-  String? _errorMessage;
-  _WordMatch? _currentWord;
-  int _highlightedIndex = 0;
+  final _focusNode = FocusNode();
+  late TextEditingController _controller;
+  late bool _ownsController;
+  TextEditingValue? _completion;
 
   @override
   void initState() {
     super.initState();
-    _controller = widget.controller ?? TextEditingController(text: widget.initialValue);
-    _controller.addListener(_handleControllerChange);
-    _focusNode = FocusNode();
-    _focusNode.addListener(_handleFocusChange);
+    _ownsController = widget.controller == null;
+    _controller = widget.controller ??
+        TextEditingController(text: widget.initialValue);
+  }
+
+  @override
+  void didUpdateWidget(covariant DoubleTextFormField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+
+    if (oldWidget.controller != widget.controller) {
+      final previous = _controller;
+      final ownedPrevious = _ownsController;
+
+      _ownsController = widget.controller == null;
+      _controller = widget.controller ??
+          TextEditingController.fromValue(previous.value);
+
+      if (ownedPrevious) {
+        WidgetsBinding.instance.addPostFrameCallback(
+          (_) => previous.dispose(),
+        );
+      }
+    }
+
+    if (_ownsController && oldWidget.initialValue != widget.initialValue) {
+      _syncText(widget.initialValue ?? '');
+    }
+  }
+
+  void _syncText(String text) {
+    final old = _controller.value;
+    if (old.text == text) return;
+
+    var prefix = 0;
+    while (prefix < old.text.length &&
+        prefix < text.length &&
+        old.text[prefix] == text[prefix]) {
+      prefix++;
+    }
+
+    var oldEnd = old.text.length;
+    var newEnd = text.length;
+
+    while (oldEnd > prefix &&
+        newEnd > prefix &&
+        old.text[oldEnd - 1] == text[newEnd - 1]) {
+      oldEnd--;
+      newEnd--;
+    }
+
+    int offset(int value) => (
+          value >= oldEnd
+              ? value + newEnd - oldEnd
+              : value <= prefix
+                  ? value
+                  : newEnd
+        ).clamp(0, text.length).toInt();
+
+    final selection = old.selection;
+
+    _controller.value = TextEditingValue(
+      text: text,
+      selection: selection.isValid
+          ? TextSelection(
+              baseOffset: offset(selection.baseOffset),
+              extentOffset: offset(selection.extentOffset),
+              affinity: selection.affinity,
+              isDirectional: selection.isDirectional,
+            )
+          : TextSelection.collapsed(offset: text.length),
+    );
+  }
+
+  TextRange? _tokenRange(TextEditingValue value) {
+    final selection = value.selection;
+
+    if (!selection.isValid ||
+        !selection.isCollapsed ||
+        selection.start > value.text.length) {
+      return null;
+    }
+
+    var start = selection.start;
+    var end = start;
+
+    while (start > 0 &&
+        _tokenCharacter.hasMatch(value.text[start - 1])) {
+      start--;
+    }
+
+    while (end < value.text.length &&
+        _tokenCharacter.hasMatch(value.text[end])) {
+      end++;
+    }
+
+    return start == end ? null : TextRange(start: start, end: end);
+  }
+
+  Iterable<String> _options(TextEditingValue value) {
+    if (value.composing.isValid && !value.composing.isCollapsed) {
+      return const [];
+    }
+
+    final range = _tokenRange(value);
+    if (range == null) return const [];
+
+    final query = value.text.substring(range.start, value.selection.start);
+    if (query.isEmpty || !RegExp(r'[A-Za-z_$]').hasMatch(query)) {
+      return const [];
+    }
+
+    final wholeToken = value.text.substring(range.start, range.end);
+
+    return {..._builtIns, ...widget.suggestions}.where(
+      (suggestion) =>
+          suggestion.toLowerCase().contains(query.toLowerCase()) &&
+          suggestion != wholeToken,
+    );
+  }
+
+  String _selectionText(String suggestion) {
+    final value = _controller.value;
+    final selection = value.selection;
+
+    final range = selection.isValid && !selection.isCollapsed
+        ? TextRange(start: selection.start, end: selection.end)
+        : _tokenRange(value) ??
+            TextRange.collapsed(
+              selection.isValid ? selection.start : value.text.length,
+            );
+
+    var inserted = suggestion;
+
+    final existingArguments = RegExp(r'^\s*\(').firstMatch(
+      value.text.substring(range.end),
+    );
+
+    if (suggestion.endsWith('()') && existingArguments != null) {
+      inserted = suggestion.substring(0, suggestion.length - 2);
+    }
+
+    var cursor = range.start + inserted.length;
+
+    if (suggestion.endsWith('()')) {
+      cursor += existingArguments == null ? -1 : existingArguments.end;
+    }
+
+    _completion = TextEditingValue(
+      text: value.text.replaceRange(range.start, range.end, inserted),
+      selection: TextSelection.collapsed(offset: cursor),
+    );
+
+    return _completion!.text;
+  }
+
+  String? _validateBuiltInExpression(String? value) {
+    if (value == null || value.trim().isEmpty) return null;
+
+    try {
+      ConstantExpression.rewrite(value, (_) => null);
+      return null;
+    } on FormatException catch (error) {
+      return error.message;
+    }
   }
 
   @override
   void dispose() {
-    _errorTimer?.cancel();
-    _controller.removeListener(_handleControllerChange);
-    _focusNode.removeListener(_handleFocusChange);
     _focusNode.dispose();
-    if (widget.controller == null) {
-      _controller.dispose();
-    }
+    if (_ownsController) _controller.dispose();
     super.dispose();
   }
 
-  void _handleFocusChange() {
-    if (!_focusNode.hasFocus) {
-      _errorTimer?.cancel();
-      setState(() {
-        _currentWord = null;
-        _errorMessage = null;
-      });
-    }
-  }
-
-  void _handleControllerChange() {
-    setState(() {
-      _currentWord = _findCurrentWord();
-      _highlightedIndex = 0;
-    });
-  }
-
-  _WordMatch? _findCurrentWord() {
-    if (!_focusNode.hasFocus) return null;
-    final selection = _controller.selection;
-    if (!selection.isValid || !selection.isCollapsed) return null;
-
-    final cursor = selection.start;
-    final text = _controller.text;
-    var start = cursor;
-    while (start > 0 && _wordCharRegex.hasMatch(text[start - 1])) {
-      start--;
-    }
-    final word = text.substring(start, cursor);
-    if (word.isEmpty) return null;
-
-    final matches = _knownTokens
-        .where((s) => s.insertText.startsWith(word) && s.insertText != word)
-        .toList();
-    if (matches.isEmpty) return null;
-    return _WordMatch(start, cursor, matches);
-  }
-
-  Map<ShortcutActivator, VoidCallback> _buildShortcutBindings() {
-    final word = _currentWord;
-    if (word == null || word.suggestions.isEmpty) {
-      return const <ShortcutActivator, VoidCallback>{};
-    }
-    return <ShortcutActivator, VoidCallback>{
-      const SingleActivator(LogicalKeyboardKey.arrowDown): _moveHighlightDown,
-      const SingleActivator(LogicalKeyboardKey.arrowUp): _moveHighlightUp,
-      const SingleActivator(LogicalKeyboardKey.tab): _acceptHighlightedSuggestion,
-      const SingleActivator(LogicalKeyboardKey.enter): _acceptHighlightedSuggestion,
-      const SingleActivator(LogicalKeyboardKey.escape): _dismissSuggestions,
-    };
-  }
-
-  void _moveHighlightDown() {
-    final count = _currentWord?.suggestions.length ?? 0;
-    if (count == 0) return;
-    setState(() => _highlightedIndex = (_highlightedIndex + 1) % count);
-  }
-
-  void _moveHighlightUp() {
-    final count = _currentWord?.suggestions.length ?? 0;
-    if (count == 0) return;
-    setState(() => _highlightedIndex = (_highlightedIndex - 1 + count) % count);
-  }
-
-  void _acceptHighlightedSuggestion() {
-    final word = _currentWord;
-    if (word == null || word.suggestions.isEmpty) return;
-    _applySuggestion(word.suggestions[_highlightedIndex]);
-  }
-
-  void _dismissSuggestions() {
-    setState(() => _currentWord = null);
-  }
-
-  void _applySuggestion(_Suggestion suggestion) {
-    final word = _currentWord;
-    if (word == null) return;
-
-    final text = _controller.text;
-    final newText = text.replaceRange(word.start, word.end, suggestion.insertText);
-    final newCursor = word.start + suggestion.insertText.length - suggestion.cursorOffsetFromEnd;
-
-    _controller.value = TextEditingValue(
-      text: newText,
-      selection: TextSelection.collapsed(offset: newCursor),
-    );
-    widget.onChanged?.call(newText);
-
-    setState(() => _currentWord = null);
-
-    if (!_focusNode.hasFocus) {
-      _focusNode.requestFocus();
-    }
-  }
-
-  void _showError(String message) {
-    _errorTimer?.cancel();
-    setState(() => _errorMessage = message);
-    _errorTimer = Timer(const Duration(seconds: 3), () {
-      if (mounted) setState(() => _errorMessage = null);
-    });
-  }
-
-  static String _diffInserted(String oldText, String newText) {
-    var prefix = 0;
-    final minLen = oldText.length < newText.length ? oldText.length : newText.length;
-    while (prefix < minLen && oldText[prefix] == newText[prefix]) {
-      prefix++;
-    }
-    var oldEnd = oldText.length, newEnd = newText.length;
-    while (oldEnd > prefix && newEnd > prefix && oldText[oldEnd - 1] == newText[newEnd - 1]) {
-      oldEnd--;
-      newEnd--;
-    }
-    return newText.substring(prefix, newEnd);
-  }
-
-  String _explainRejection(String oldText, String attemptedText) {
-    final inserted = _diffInserted(oldText, attemptedText);
-
-    if (inserted.isEmpty) {
-      return 'This deletion would leave the expression invalid.';
-    }
-
-    for (final ch in inserted.split('')) {
-      if (!_allowedCharRegex.hasMatch(ch)) {
-        return 'Character "$ch" is not allowed in an equation.';
-      }
-    }
-
-    var i = 0;
-    while (i < oldText.length && i < attemptedText.length && oldText[i] == attemptedText[i]) {
-      i++;
-    }
-    var wordStart = i;
-    while (wordStart > 0 && _wordCharRegex.hasMatch(oldText[wordStart - 1])) {
-      wordStart--;
-    }
-    final wordSoFar = oldText.substring(wordStart, i);
-    if (wordSoFar.isNotEmpty) {
-      for (final s in _knownTokens) {
-        if (s.insertText.startsWith(wordSoFar) &&
-            s.insertText.length > wordSoFar.length &&
-            !s.insertText.startsWith(wordSoFar + inserted)) {
-          return 'You typed "$wordSoFar" - did you mean "${s.insertText}"?';
-        }
-      }
-    }
-
-    return 'Adding "$inserted" here would make the expression invalid.';
-  }
-
   @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final word = _currentWord;
+  Widget build(BuildContext context) => LayoutBuilder(
+        builder: (context, constraints) => RawAutocomplete<String>(
+          focusNode: _focusNode,
+          textEditingController: _controller,
+          optionsBuilder: _options,
+          displayStringForOption: _selectionText,
+          onSelected: (_) {
+            if (_completion != null) {
+              _controller.value = _completion!;
+            }
+            widget.onChanged?.call(_controller.text);
+          },
+          fieldViewBuilder: (context, controller, focusNode, submit) =>
+              CallbackShortcuts(
+            bindings: {
+              const SingleActivator(LogicalKeyboardKey.tab): () {
+                final before = controller.value;
+                submit();
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        CallbackShortcuts(
-          bindings: _buildShortcutBindings(),
-          child: TextFormField(
-            controller: _controller,
-            focusNode: _focusNode,
-            decoration: widget.decoration,
-            validator: widget.validator,
-            onChanged: widget.onChanged,
-            keyboardType: widget.keyboardType,
-            obscureText: widget.obscureText,
-            maxLines: widget.maxLines,
-            inputFormatters: [
-              TextInputFormatter.withFunction((oldValue, newValue) {
-                final text = newValue.text;
-                if (text.isEmpty || _equationRegex.hasMatch(text)) {
-                  return newValue;
+                if (controller.value == before) {
+                  focusNode.nextFocus();
                 }
-                _showError(_explainRejection(oldValue.text, text));
-                return oldValue;
-              }),
-            ],
-          ),
-        ),
-        if (_errorMessage != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 4, left: 4, right: 4),
-            child: Text(
-              _errorMessage!,
-              style: TextStyle(color: theme.colorScheme.error, fontSize: 12),
+              },
+            },
+            child: TextFormField(
+              controller: controller,
+              focusNode: focusNode,
+              decoration: widget.decoration,
+              validator: widget.validator ?? _validateBuiltInExpression,
+              autovalidateMode: AutovalidateMode.onUserInteraction,
+              onChanged: widget.onChanged,
+              onFieldSubmitted: (_) => submit(),
+              keyboardType: widget.keyboardType ?? TextInputType.text,
+              obscureText: widget.obscureText,
+              maxLines: widget.maxLines,
             ),
           ),
-        if (word != null && word.suggestions.isNotEmpty)
-          TextFieldTapRegion(
-            child: Container(
-              margin: const EdgeInsets.only(top: 4),
-              decoration: BoxDecoration(
-                color: theme.cardColor,
-                borderRadius: BorderRadius.circular(6),
-                border: Border.all(color: theme.dividerColor),
-                boxShadow: const [
-                  BoxShadow(blurRadius: 6, offset: Offset(0, 2), color: Color(0x33000000)),
-                ],
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: List.generate(word.suggestions.length, (index) {
-                  final suggestion = word.suggestions[index];
-                  final isHighlighted = index == _highlightedIndex;
-                  return InkWell(
-                    canRequestFocus: false,
-                    onTap: () => _applySuggestion(suggestion),
-                    child: Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                      color: isHighlighted ? theme.colorScheme.primary.withOpacity(0.12) : null,
-                      child: Text(
-                        suggestion.insertText,
-                        style: TextStyle(
-                          fontWeight: isHighlighted ? FontWeight.w600 : FontWeight.normal,
-                        ),
+          optionsViewBuilder: (context, select, options) {
+            final items = options.toList();
+
+            return Align(
+              alignment: Alignment.topLeft,
+              child: Material(
+                elevation: 4,
+                child: SizedBox(
+                  width: constraints.maxWidth.isFinite
+                      ? constraints.maxWidth
+                      : 360,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 220),
+                    child: ListView.builder(
+                      padding: EdgeInsets.zero,
+                      shrinkWrap: true,
+                      itemCount: items.length,
+                      itemBuilder: (context, index) => Builder(
+                        builder: (context) {
+                          final highlighted =
+                              AutocompleteHighlightedOption.of(context) ==
+                                  index;
+
+                          if (highlighted) {
+                            WidgetsBinding.instance.addPostFrameCallback((_) {
+                              if (context.mounted) {
+                                Scrollable.ensureVisible(context);
+                              }
+                            });
+                          }
+
+                          return ListTile(
+                            dense: true,
+                            selected: highlighted,
+                            title: Text(items[index]),
+                            onTap: () => select(items[index]),
+                          );
+                        },
                       ),
                     ),
-                  );
-                }),
+                  ),
+                ),
               ),
-            ),
-          ),
-      ],
-    );
-  }
+            );
+          },
+        ),
+      );
 }
 
 class ConstantPreset {
@@ -1205,14 +1703,7 @@ class PresetNumberField extends StatelessWidget {
   }
 }
 
-String _constantOwnerLabel(MechanismModel mechanism, MotorModel? motor) {
-  if (motor == null) return mechanism.name;
-  return motor.name.trim().isEmpty
-      ? 'Unnamed Motor ${mechanism.motors.indexOf(motor) + 1}'
-      : motor.name;
-}
-
-class NamedConstantField extends StatefulWidget {
+class NamedConstantField extends StatelessWidget {
   const NamedConstantField({
     super.key,
     required this.mechanism,
@@ -1232,110 +1723,32 @@ class NamedConstantField extends StatefulWidget {
   final MotorModel? defaultMotor;
   final VoidCallback? onConstantSelected;
 
-  @override
-  State<NamedConstantField> createState() => _NamedConstantFieldState();
-}
-
-class _NamedConstantFieldState extends State<NamedConstantField> {
-  late String _manualValue;
-
-  @override
-  void initState() {
-    super.initState();
-    _manualValue = widget.value;
+  void _change(String text) {
+    mechanism.setConstantText(bindings, fieldName, text);
+    onChanged(text);
+    mechanism.constantsChanged();
   }
 
   @override
-  void didUpdateWidget(covariant NamedConstantField oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.value != widget.value) {
-      _manualValue = widget.value;
-    }
-  }
+  Widget build(BuildContext context) => AnimatedBuilder(
+        animation: mechanism,
+        builder: (context, _) {
+          final owner = mechanism.expressionOwner(bindings);
+          final text = mechanism.constantText(bindings, fieldName, value);
 
-  void _select(NamedConstant constant) {
-    widget.bindings.constantRefs[widget.fieldName] = constant;
-    _manualValue = constant.expression;
-    widget.onChanged(_manualValue);
-    widget.onConstantSelected?.call();
-    widget.mechanism.constantsChanged();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final mechanism = widget.mechanism;
-
-    return AnimatedBuilder(
-      animation: mechanism,
-      builder: (context, _) {
-        final selected = widget.bindings.constantRefs[widget.fieldName];
-
-        return Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              child: PresetNumberField(
-                label: widget.label,
-                presets: mechanism.namedConstants.map((constant) {
-                  return ConstantPreset(
-                    label:
-                        '${_constantOwnerLabel(mechanism, constant.motor)} / ${constant.name}',
-                    value: constant.expression,
-                    javaCode: constant.javaReference(mechanism),
-                  );
-                }).toList(),
-                number: selected?.expression ?? _manualValue,
-                constant: selected?.javaReference(mechanism),
-                onChanged: (number, reference) {
-                  if (reference != null) {
-                    _select(
-                      mechanism.namedConstants.firstWhere(
-                        (constant) =>
-                            constant.javaReference(mechanism) == reference,
-                      ),
-                    );
-                    return;
-                  }
-
-                  widget.bindings.constantRefs.remove(widget.fieldName);
-                  _manualValue = number;
-                  widget.onChanged(number);
-                  mechanism.constantsChanged();
-                },
-              ),
+          return DoubleTextFormField(
+            initialValue: text,
+            suggestions: mechanism.constantSuggestions(owner),
+            decoration: InputDecoration(
+              labelText: label,
+              border: const OutlineInputBorder(),
             ),
-            IconButton(
-              tooltip: 'Create a constant from this value',
-              icon: const Icon(Icons.add_circle_outline),
-              onPressed: () async {
-                final created = await _editNamedConstant(
-                  context,
-                  mechanism,
-                  defaultMotor: widget.defaultMotor,
-                  initialExpression: selected?.expression ?? _manualValue,
-                );
-
-                if (!mounted || created == null) return;
-                _select(created);
-              },
-            ),
-            if (selected != null)
-              IconButton(
-                tooltip: 'Edit ${selected.name}',
-                icon: const Icon(Icons.edit_outlined),
-                onPressed: () async {
-                  await _editNamedConstant(
-                    context,
-                    mechanism,
-                    existing: selected,
-                  );
-                },
-              ),
-          ],
-        );
-      },
-    );
-  }
+            validator: (value) =>
+                mechanism.expressionError(value ?? '', owner),
+            onChanged: _change,
+          );
+        },
+      );
 }
 
 Future<NamedConstant?> _editNamedConstant(
@@ -1345,20 +1758,21 @@ Future<NamedConstant?> _editNamedConstant(
   MotorModel? defaultMotor,
   String initialExpression = '0.0',
 }) async {
-  final draft = NamedConstant(
-    name: existing?.name ?? '',
-    expression: existing?.expression ??
-        (initialExpression.trim().isEmpty ? '0.0' : initialExpression),
-    motor: existing == null ? defaultMotor : existing.motor,
-  );
+  mechanism.refreshReferences();
+
+  final owner = existing == null ? defaultMotor : existing.motor;
+  var name = existing?.name ?? '';
+  var expression = existing == null
+      ? (initialExpression.trim().isEmpty ? '0.0' : initialExpression)
+      : existing.bound!.render(mechanism, owner);
 
   String? error;
 
-  final saved = await showDialog<bool>(
+  return showDialog<NamedConstant>(
     context: context,
     builder: (dialogContext) => StatefulBuilder(
       builder: (dialogContext, refresh) => AlertDialog(
-        title: Text(existing == null ? 'Create constant' : 'Edit constant'),
+        title: Text('${existing == null ? 'Create' : 'Edit'} constant'),
         content: SizedBox(
           width: 500,
           child: SingleChildScrollView(
@@ -1366,59 +1780,43 @@ Future<NamedConstant?> _editNamedConstant(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                DropdownButtonFormField<MotorModel?>(
-                  value: draft.motor,
-                  isExpanded: true,
-                  decoration: const InputDecoration(labelText: 'Define in'),
-                  hint: Text('${mechanism.name} constants'),
-                  items: [
-                    DropdownMenuItem<MotorModel?>(
-                      value: null,
-                      child: Text('${mechanism.name} constants'),
-                    ),
-                    for (final motor in mechanism.motors)
-                      DropdownMenuItem<MotorModel?>(
-                        value: motor,
-                        child: Text(
-                          '${_constantOwnerLabel(mechanism, motor)} constants',
-                        ),
-                      ),
-                  ],
-                  onChanged: (motor) => refresh(() {
-                    draft.motor = motor;
-                    error = null;
-                  }),
-                ),
+                Text(_constantClassName(mechanism, owner)),
                 const SizedBox(height: 12),
                 TextFormField(
-                  initialValue: draft.name,
+                  initialValue: name,
                   autofocus: true,
                   decoration: const InputDecoration(
-                    labelText: 'Name',
-                    hintText: 'MIDDLE',
+                    labelText: 'Constant Name',
                   ),
-                  onChanged: (name) => refresh(() {
-                    draft.name = name;
+                  onChanged: (value) => refresh(() {
+                    name = value;
                     error = null;
                   }),
                 ),
                 const SizedBox(height: 12),
                 DoubleTextFormField(
-                  initialValue: draft.expression,
+                  initialValue: expression,
+                  suggestions: mechanism.constantSuggestions(owner),
                   decoration: const InputDecoration(
-                    labelText: 'Value or math expression',
+                    labelText: 'Value or expression',
                     hintText: 'Math.toRadians(100)',
                   ),
-                  onChanged: (value) => refresh(() {
-                    draft.expression = value;
-                    error = null;
-                  }),
+                  validator: (text) =>
+                      mechanism.expressionError(text ?? '', owner),
+                  onChanged: (value) {
+                    expression = value;
+                    if (error != null) {
+                      refresh(() => error = null);
+                    }
+                  },
                 ),
                 const SizedBox(height: 12),
                 SelectableText(
-                  draft.name.trim().isEmpty
-                      ? 'Enter a name to preview the generated constant.'
-                      : draft.javaReference(mechanism),
+                  NamedConstant(
+                    name: name,
+                    expression: expression,
+                    motor: owner,
+                  ).javaName(mechanism),
                 ),
                 if (error != null) ...[
                   const SizedBox(height: 12),
@@ -1435,13 +1833,17 @@ Future<NamedConstant?> _editNamedConstant(
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
+            onPressed: () => Navigator.of(dialogContext).pop(),
             child: const Text('Cancel'),
           ),
           FilledButton(
+            child: const Text('Save'),
             onPressed: () {
-              draft.name = draft.name.trim();
-              draft.expression = draft.expression.trim();
+              final draft = NamedConstant(
+                name: name.trim(),
+                expression: expression.trim(),
+                motor: owner,
+              );
 
               final problem = mechanism.validateConstant(
                 draft,
@@ -1453,116 +1855,174 @@ Future<NamedConstant?> _editNamedConstant(
                 return;
               }
 
-              Navigator.of(dialogContext).pop(true);
+              final result = existing ?? draft;
+              final oldName = result.name;
+              final oldExpression = result.expression;
+              final oldBound = result.bound;
+
+              mechanism.refreshReferences();
+
+              final snapshots = <BoundExpression, List<Object>>{
+                for (final model in mechanism._numericModels)
+                  for (final value in model.constantRefs.values)
+                    value: List<Object>.of(value.parts),
+                for (final constant in mechanism.namedConstants)
+                  constant.bound!: List<Object>.of(constant.bound!.parts),
+              };
+
+              if (existing == null) {
+                mechanism.namedConstants.add(result);
+              }
+
+              result.name = draft.name;
+              result.expression = draft.expression;
+              result.bound = BoundExpression.bind(
+                expression,
+                mechanism,
+                owner,
+              );
+
+              try {
+                mechanism.orderedConstants();
+              } on FormatException catch (failure) {
+                if (existing == null) {
+                  mechanism.namedConstants.remove(result);
+                }
+
+                result.name = oldName;
+                result.expression = oldExpression;
+                result.bound = oldBound;
+
+                for (final entry in snapshots.entries) {
+                  entry.key.parts
+                    ..clear()
+                    ..addAll(entry.value);
+                }
+
+                refresh(() => error = failure.message);
+                return;
+              }
+
+              mechanism.refreshReferences();
+              mechanism.constantsChanged();
+              Navigator.of(dialogContext).pop(result);
             },
-            child: const Text('Save'),
           ),
         ],
       ),
     ),
   );
-
-  if (!context.mounted || saved != true) return null;
-
-  final result = existing ?? draft;
-
-  if (existing == null) {
-    mechanism.namedConstants.add(result);
-  } else {
-    existing.name = draft.name;
-    existing.expression = draft.expression;
-    existing.motor = draft.motor;
-  }
-
-  mechanism.constantsChanged();
-  return result;
 }
 
 Future<void> showNamedConstantsDialog(
   BuildContext context,
   MechanismModel mechanism, {
   MotorModel? defaultMotor,
-}) async {
-  await showDialog<void>(
-    context: context,
-    builder: (dialogContext) => AnimatedBuilder(
-      animation: mechanism,
-      builder: (dialogContext, _) => AlertDialog(
-        title: const Text('Named constants'),
-        content: SizedBox(
-          width: 580,
-          height: 340,
-          child: mechanism.namedConstants.isEmpty
-              ? const Text(
-                  'Create a value once, then select it in the fields that use it.',
-                )
-              : ListView(
-                  children: mechanism.namedConstants.map((constant) {
-                    final used = mechanism.constantInUse(constant);
+}) =>
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AnimatedBuilder(
+        animation: mechanism,
+        builder: (dialogContext, _) {
+          mechanism.refreshReferences();
 
-                    return ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(
-                        '${_constantOwnerLabel(mechanism, constant.motor)} / ${constant.name}',
-                      ),
-                      subtitle: Text(
-                        '${constant.javaReference(mechanism)} = ${constant.expression}'
-                        '${used ? '\nIn use: replace references before deleting.' : ''}',
-                      ),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          IconButton(
-                            tooltip: 'Edit constant',
-                            icon: const Icon(Icons.edit_outlined),
-                            onPressed: () async {
-                              await _editNamedConstant(
-                                dialogContext,
+          final constants = mechanism.namedConstants.where(
+            (constant) => identical(constant.motor, defaultMotor),
+          ).toList();
+
+          return AlertDialog(
+            title: Text(_constantClassName(mechanism, defaultMotor)),
+            content: SizedBox(
+              width: 580,
+              height: 340,
+              child: constants.isEmpty
+                  ? const Text('No constants in this class yet.')
+                  : ListView(
+                      children: [
+                        for (final constant in constants)
+                          ListTile(
+                            title: Text(constant.javaName(mechanism)),
+                            subtitle: Text(
+                              constant.bound!.render(
                                 mechanism,
-                                existing: constant,
-                              );
-                            },
-                          ),
-                          IconButton(
-                            tooltip: used
-                                ? 'Replace references before deleting'
-                                : 'Delete constant',
-                            icon: const Icon(Icons.delete_outline),
-                            onPressed: used
-                                ? null
-                                : () {
-                                    if (mechanism.constantInUse(constant)) return;
-                                    mechanism.namedConstants.remove(constant);
+                                constant.motor,
+                              ),
+                            ),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  tooltip: 'Edit constant',
+                                  icon: const Icon(Icons.edit_outlined),
+                                  onPressed: () => _editNamedConstant(
+                                    dialogContext,
+                                    mechanism,
+                                    existing: constant,
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: 'Delete constant',
+                                  icon: const Icon(Icons.delete_outline),
+                                  onPressed: () async {
+                                    if (mechanism.constantInUse(constant)) {
+                                      await showDialog<void>(
+                                        context: dialogContext,
+                                        builder: (messageContext) =>
+                                            AlertDialog(
+                                          title: const Text(
+                                            'Constant is in use',
+                                          ),
+                                          content: Text(
+                                            'Replace all uses of '
+                                            '${constant.javaName(mechanism)}, '
+                                            'including uses inside other '
+                                            'constants, before deleting it.',
+                                          ),
+                                          actions: [
+                                            TextButton(
+                                              onPressed: () =>
+                                                  Navigator.of(
+                                                messageContext,
+                                              ).pop(),
+                                              child: const Text('OK'),
+                                            ),
+                                          ],
+                                        ),
+                                      );
+                                      return;
+                                    }
+
+                                    mechanism.namedConstants.remove(
+                                      constant,
+                                    );
                                     mechanism.constantsChanged();
                                   },
+                                ),
+                              ],
+                            ),
                           ),
-                        ],
-                      ),
-                    );
-                  }).toList(),
+                      ],
+                    ),
+            ),
+            actions: [
+              TextButton.icon(
+                icon: const Icon(Icons.add),
+                label: const Text('Add constant'),
+                onPressed: () => _editNamedConstant(
+                  dialogContext,
+                  mechanism,
+                  defaultMotor: defaultMotor,
                 ),
-        ),
-        actions: [
-          TextButton.icon(
-            icon: const Icon(Icons.add),
-            label: const Text('Add constant'),
-            onPressed: () async {
-              await _editNamedConstant(
-                dialogContext,
-                mechanism,
-                defaultMotor: defaultMotor,
-              );
-            },
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('Close'),
-          ),
-        ],
+              ),
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: const Text('Close'),
+              ),
+            ],
+          );
+        },
       ),
-    ),
-  );
-}
+    );
 
 // ==========================================
 // MAIN APP
@@ -1735,6 +2195,7 @@ class JavaCodeGenerator {
 
   static Map<String, String> generateMechanismFiles(MechanismModel mech) {
     Map<String, String> files = {};
+    mech.initializationDependencies.clear();
     
     if (mech.name.trim().isEmpty) return files;
 
@@ -1773,8 +2234,10 @@ class JavaCodeGenerator {
       }
     }
 
-    files['$mechNameLower/${mechNameCap}Constants.java'] = _generateConstants(mech, mechNameCap, mechNameLower);
-    
+    final constants = _generateConstants(mech, mechNameCap, mechNameLower);
+    mech.validateInitialization();
+    files['$mechNameLower/${mechNameCap}Constants.java'] = constants;
+
     files['$mechNameLower/subsystems/$mechNameCap.java'] = _generateSubsystem(mech, mechNameCap, mechNameLower);
     
     if (mech.useStates) {
@@ -1827,11 +2290,13 @@ class JavaCodeGenerator {
     sb.writeln('    public static final String $mechConstName = "${mech.name.toLowerCase()}";');
     sb.writeln('');
 
-    for (final constant in mech.namedConstants.where(
+    final customConstants = mech.orderedConstants();
+
+    for (final constant in customConstants.where(
       (constant) => constant.motor == null,
     )) {
       sb.writeln(
-        '    public static final double ${constant.javaName(mech)} = ${constant.expression};',
+        '    public static final double ${constant.javaName(mech)} = ${mech.customJava(constant)};',
       );
     }
 
@@ -1842,13 +2307,15 @@ class JavaCodeGenerator {
       
       sb.writeln('    public static final class $mClass {');
 
-      for (final constant in mech.namedConstants.where(
+      for (final constant in customConstants.where(
         (constant) => identical(constant.motor, motor),
       )) {
         sb.writeln(
-          '        public static final double ${constant.javaName(mech)} = ${constant.expression};',
+          '        public static final double ${constant.javaName(mech)} = ${mech.customJava(constant)};',
         );
       }
+
+      sb.writeln('');
 
       sb.writeln('        public static final String ${mConst}_NAME = "${motor.name}";');
       sb.writeln('        public static final int ${mConst}_ID = ${motor.id.isEmpty ? '0' : motor.id};${_todo(motor.todoId)}');

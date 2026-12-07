@@ -104,12 +104,15 @@ class _MechanismEditorPageState extends State<MechanismEditorPage> {
       appBar: AppBar(
         title: Text('Edit: ${widget.mechanism.name}'),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.functions),
-            tooltip: 'Named constants',
-            onPressed: () => showNamedConstantsDialog(
-              context,
-              widget.mechanism,
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: FilledButton.icon(
+              onPressed: () => showNamedConstantsDialog(
+                context,
+                widget.mechanism,
+              ),
+              icon: const Icon(Icons.functions),
+              label: const Text('Constants'),
             ),
           ),
         ],

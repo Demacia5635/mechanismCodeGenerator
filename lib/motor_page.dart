@@ -49,13 +49,16 @@ class _MotorEditorPageState extends State<MotorEditorPage> {
         backgroundColor: Theme.of(context).colorScheme.inversePrimary,
         elevation: 0,
         actions: [
-          IconButton(
-            icon: const Icon(Icons.functions),
-            tooltip: 'Named constants',
-            onPressed: () => showNamedConstantsDialog(
-              context,
-              widget.mechanism,
-              defaultMotor: widget.motor,
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: FilledButton.icon(
+              onPressed: () => showNamedConstantsDialog(
+                context,
+                widget.mechanism,
+                defaultMotor: widget.motor,
+              ),
+              icon: const Icon(Icons.functions),
+              label: const Text('Constants'),
             ),
           ),
         ],
