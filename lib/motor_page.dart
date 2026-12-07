@@ -285,7 +285,7 @@ class _MotorEditorPageState extends State<MotorEditorPage> {
                     onChanged: (val) => setState(() => widget.motor.todoGearRatio = val),
                   ),
                   Expanded(
-                    _constantField(
+                    child: _constantField(
                       'gearRatio',
                       widget.motor.gearRatio,
                       'Gear Ratio',
@@ -319,12 +319,14 @@ class _MotorEditorPageState extends State<MotorEditorPage> {
                         isTodo: widget.motor.todoGearRatio,
                         onChanged: (val) => setState(() => widget.motor.todoGearRatio = val),
                       ),
-                      _constantField(
-                        'gearRatio',
-                        widget.motor.gearRatio,
-                        'Gear Ratio',
-                        (v) => widget.motor.gearRatio = v,
-                      )
+                      Expanded(
+                        child: _constantField(
+                          'gearRatio',
+                          widget.motor.gearRatio,
+                          'Gear Ratio',
+                          (v) => widget.motor.gearRatio = v,
+                        ),
+                      ),
                     ],
                   ),
                   const SizedBox(height: 16),
@@ -335,7 +337,7 @@ class _MotorEditorPageState extends State<MotorEditorPage> {
                         onChanged: (val) => setState(() => widget.motor.todoDiameter = val),
                       ),
                       Expanded(
-                        _constantField(
+                        child: _constantField(
                           'diameter',
                           widget.motor.diameter,
                           'Diameter (Meters)',

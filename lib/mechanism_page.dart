@@ -151,28 +151,27 @@ class _MechanismEditorPageState extends State<MechanismEditorPage> {
              const Text('No motors added yet.', style: TextStyle(color: Colors.grey)),
           ...widget.mechanism.motors.map((motor) => Card(
             key: ObjectKey(motor),
-            onPressed: () {
-              final error = widget.mechanism.motorRemovalError(motor);
-
-              if (error != null) {
-                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error)));
-                return;
-              }
-
-              setState(() => widget.mechanism.removeMotor(motor));
-            },
             color: Colors.grey[850],
             child: ListTile(
-              title: Text(motor.name.isEmpty ? 'Unnamed Motor' : motor.name),
-              subtitle: Text('${motor.motorType} | ID: ${motor.id} | Bus: ${motor.canBus}'),
+              title: Text(
+                motor.name.isEmpty ? 'Unnamed Motor' : motor.name,
+              ),
+              subtitle: Text(
+                '${motor.motorType} | ID: ${motor.id} | Bus: ${motor.canBus}',
+              ),
               trailing: IconButton(
                 icon: const Icon(Icons.delete, color: Colors.redAccent),
                 onPressed: () {
-                  setState(() {
-                    widget.mechanism.settersControlModes.remove(motor.name);
-                    widget.mechanism.defaultControlModes.remove(motor.name);
-                    widget.mechanism.motors.remove(motor);
-                  });
+                  final error = widget.mechanism.motorRemovalError(motor);
+
+                  if (error != null) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text(error)),
+                    );
+                    return;
+                  }
+
+                  setState(() => widget.mechanism.removeMotor(motor));
                 },
               ),
               onTap: () => _openMotorEditor(motor),
@@ -320,7 +319,7 @@ class _MechanismEditorPageState extends State<MechanismEditorPage> {
                                         ),
                                         Expanded(
                                           flex: 3,
-                                          _constantField(stateCfg, mName, stateCfg.motorValues[mName] ?? '0.0', 'Value', mName, (v) => stateCfg.motorValues[mName] = v)
+                                          child:_constantField(stateCfg, mName, stateCfg.motorValues[mName] ?? '0.0', 'Value', mName, (v) => stateCfg.motorValues[mName] = v)
                                         ),
                                       ],
                                     ),
@@ -375,7 +374,7 @@ class _MechanismEditorPageState extends State<MechanismEditorPage> {
                         onChanged: (val) => setState(() => limit.todoMinLimit = val),
                       ),
                       Expanded(
-                        _constantField(limit, 'minLimit', limit.minLimit, 'Min Limit', limit.motorName, (v) => limit.minLimit = v)
+                        child: _constantField(limit, 'minLimit', limit.minLimit, 'Min Limit', limit.motorName, (v) => limit.minLimit = v)
                       ),
                       const SizedBox(width: 8),
                       _buildTodoFlag(
@@ -383,7 +382,7 @@ class _MechanismEditorPageState extends State<MechanismEditorPage> {
                         onChanged: (val) => setState(() => limit.todoMaxLimit = val),
                       ),
                       Expanded(
-                        _constantField(limit, 'maxLimit', limit.maxLimit, 'Max Limit', limit.motorName, (v) => limit.maxLimit = v)
+                        child: _constantField(limit, 'maxLimit', limit.maxLimit, 'Max Limit', limit.motorName, (v) => limit.maxLimit = v)
                       ),
                       IconButton(
                         icon: const Icon(Icons.delete, color: Colors.redAccent),
@@ -427,7 +426,7 @@ class _MechanismEditorPageState extends State<MechanismEditorPage> {
                         onChanged: (val) => setState(() => isReadyConfig.todoAllowedError = val),
                       ),
                       Expanded(
-                        _constantField(isReadyConfig, 'allowedError', isReadyConfig.allowedError, 'Allowed Error', isReadyConfig.motorName, (v) => isReadyConfig.allowedError = v)
+                        child: _constantField(isReadyConfig, 'allowedError', isReadyConfig.allowedError, 'Allowed Error', isReadyConfig.motorName, (v) => isReadyConfig.allowedError = v)
                       ),
                       IconButton(
                         icon: const Icon(Icons.delete, color: Colors.redAccent),
@@ -540,7 +539,7 @@ class _MechanismEditorPageState extends State<MechanismEditorPage> {
                         onChanged: (val) => setState(() => autoCalibration.todoResetPos = val),
                       ),
                       Expanded(
-                        _constantField(autoCalibration, 'autoResetPos', autoCalibration.autoResetPos, 'Auto Reset Pos', autoCalibration.motorName, (v) => autoCalibration.autoResetPos = v)
+                        child: _constantField(autoCalibration, 'autoResetPos', autoCalibration.autoResetPos, 'Auto Reset Pos', autoCalibration.motorName, (v) => autoCalibration.autoResetPos = v)
                       ),
                       IconButton(
                         icon: const Icon(Icons.delete, color: Colors.redAccent),
@@ -618,7 +617,7 @@ class _MechanismEditorPageState extends State<MechanismEditorPage> {
                             onChanged: (val) => setState(() => cmd.todoPower = val),
                           ),
                           Expanded(
-                            _constantField(cmd, 'power', cmd.power, 'Power', cmd.motorName, (v) => cmd.power = v)
+                            child: _constantField(cmd, 'power', cmd.power, 'Power', cmd.motorName, (v) => cmd.power = v)
                           ),
                           const SizedBox(width: 8),
                           _buildTodoFlag(
@@ -626,7 +625,7 @@ class _MechanismEditorPageState extends State<MechanismEditorPage> {
                             onChanged: (val) => setState(() => cmd.todoResetPos = val),
                           ),
                           Expanded(
-                            _constantField(cmd, 'resetPos', cmd.resetPos, 'Reset Pos', cmd.motorName, (v) => cmd.resetPos = v)
+                            child:_constantField(cmd, 'resetPos', cmd.resetPos, 'Reset Pos', cmd.motorName, (v) => cmd.resetPos = v)
                           ),
                         ],
                       ),
@@ -644,7 +643,7 @@ class _MechanismEditorPageState extends State<MechanismEditorPage> {
                               onChanged: (val) => setState(() => cmd.todoStartPower = val),
                             ),
                             Expanded(
-                              _constantField(cmd, 'startPower', cmd.startPower, 'Start Power', cmd.motorName, (v) => cmd.startPower = v)
+                              child:_constantField(cmd, 'startPower', cmd.startPower, 'Start Power', cmd.motorName, (v) => cmd.startPower = v)
                             ),
                             const SizedBox(width: 8),
                             _buildTodoFlag(
@@ -652,7 +651,7 @@ class _MechanismEditorPageState extends State<MechanismEditorPage> {
                               onChanged: (val) => setState(() => cmd.todoStartDelay = val),
                             ),
                             Expanded(
-                              _constantField(cmd, 'startDelaySec', cmd.startDelaySec, 'Start Delay(sec)', cmd.motorName, (v) => cmd.startDelaySec = v)
+                              child:_constantField(cmd, 'startDelaySec', cmd.startDelaySec, 'Start Delay(sec)', cmd.motorName, (v) => cmd.startDelaySec = v)
                             ),
                           ],
                         ),

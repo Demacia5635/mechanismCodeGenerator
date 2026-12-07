@@ -1747,7 +1747,7 @@ class JavaCodeGenerator {
 
       var newName = oldName.trim();
       if (newName.isEmpty) newName = 'Unnamed Motor ${i + 1}';
-      if (newName == mech.name.trim()) newName += ' motor';
+      if (capitalize(newName) == mechNameCap) newName += ' motor';
 
       if (newName != oldName) {
         mech.renameMotor(motor, oldName, newName);
