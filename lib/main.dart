@@ -42,10 +42,10 @@ class MotorModel {
   bool todoRampUpTime = false;
 
   // Grouped Stall Detection
-  String highCurrentThreshold = '10.0'; 
+  String highCurrentThreshold = '7.0'; 
   String lowVelocityThreshold = '0.5';
   String stallConfirmSeconds = '0.2';
-  String stuckDurationSeconds = '0.2';
+  String stuckDurationSeconds = '0.5';
   bool useStuckDurationSeconds = false;
   bool todoStallDetection = false;
 
@@ -165,7 +165,7 @@ class CalibrationCmdConfig {
 class StateConfig {
   String name = '';
   
-  Map<String, double> motorValues = {};
+  Map<String, String> motorValues = {};
   bool todoMotorValues = false;
 }
 
@@ -1627,6 +1627,15 @@ class JavaCodeGenerator {
       String methodName = reuseCmdMethod ? 'at${motorNameCap}ResetPos' : 'at${motorNameCap}AutoResetPos';
 
       sb.writeln('        withAutoCalibration(${mConst}_NAME, this::$methodName, ${mConst}_AUTO_CALIBRATION_RESET_POS);');
+    }
+
+    if (!mech.isReadies.isEmpty()) {
+      sb.writeln('        //to initiolize the is ready so we can see it write in elastic without using any command');
+    }
+    for (final ready in mech.isReadies) {
+      if (ready.motorName == 'No Motors Available') continue;
+
+      sb.writeln('        is${capitalize(ready.motorName)}Ready();');
     }
 
     for (var cal in mech.calibrationCommands) {

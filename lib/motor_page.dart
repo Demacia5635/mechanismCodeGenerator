@@ -169,7 +169,7 @@ class _MotorEditorPageState extends State<MotorEditorPage> {
             spacing: 16, runSpacing: 16,
             children: [
               _buildGroupedTextField(
-                label: 'High Current Threshold', initialValue: widget.motor.highCurrentThreshold, defaultValue: 10.0,
+                label: 'High Current Threshold', initialValue: widget.motor.highCurrentThreshold, defaultValue: 7.0,
                 onChanged: (v) => widget.motor.highCurrentThreshold = v,
               ),
               _buildGroupedTextField(
@@ -181,7 +181,7 @@ class _MotorEditorPageState extends State<MotorEditorPage> {
                 onChanged: (v) => widget.motor.stallConfirmSeconds = v,
               ),
               _buildGroupedTextField(
-                label: 'Stuck Duration Seconds', initialValue: widget.motor.stuckDurationSeconds, defaultValue: 0.2,
+                label: 'Stuck Duration Seconds', initialValue: widget.motor.stuckDurationSeconds, defaultValue: 0.5,
                 onChanged: (v) => widget.motor.stuckDurationSeconds = v,
                 leading: Checkbox(
                   value: widget.motor.useStuckDurationSeconds,

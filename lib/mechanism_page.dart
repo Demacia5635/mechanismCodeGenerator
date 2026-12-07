@@ -268,8 +268,9 @@ class _MechanismEditorPageState extends State<MechanismEditorPage> {
                                 const Text('Motor Values for this State:', style: TextStyle(fontWeight: FontWeight.bold)),
                                 const SizedBox(height: 8),
                                 ...motorNames.map((mName) {
-                                  stateCfg.motorValues.putIfAbsent(mName, () => 0.0);
+                                  stateCfg.motorValues.putIfAbsent(mName, () => "0.0");
                                   return Padding(
+                                    key: ValueKey(mName),
                                     padding: const EdgeInsets.only(bottom: 8.0, left: 16.0),
                                     child: Row(
                                       children: [
